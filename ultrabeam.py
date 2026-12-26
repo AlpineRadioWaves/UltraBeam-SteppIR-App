@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 OE4JHW
-"""Ultrabeam antenna control for macOS (old controller, RS-232).
+"""Ultrabeam antenna control for macOS, Linux and Windows (old controller, RS-232).
 
 Two modes:
   native  Ultrabeam protocol at 19200 baud: frequency, direction, retract and
@@ -14,14 +14,22 @@ Can follow the radio through a Hamlib NET rigctl server (read only).
 Messages go to the page as "@key|value" and are translated there.
 Python standard library only. Start: python3 ultrabeam.py [--no-browser]
 """
-import collections, fcntl, glob, json, os, pty, select, signal, struct, subprocess
-import socket, sys, termios, threading, time, tty
+import collections, glob, json, os, select, shutil, signal, socket, struct, subprocess
+import sys, threading, time, webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+WINDOWS, MAC = os.name == "nt", sys.platform == "darwin"
+if WINDOWS:
+    import ctypes, winreg
+    from ctypes import wintypes
+else:
+    import fcntl, termios
 
 HTTP_PORT = 8573
 RANGES = {"20": (13900, 54000), "40": (6900, 54000)}      # kHz, 20-6 m und 40-6 m
 CONF = os.path.expanduser("~/.ultrabeam.json")
 DEMO = "Demo"
+URL = "http://127.0.0.1:%d/" % HTTP_PORT
 # Versuche fuer das Ultrabeam-Protokoll: Name, 2 Stoppbits, RTS, Pause je Byte.
 # DTR bleibt immer an, denn damit schaltet der Controller um.
 VARIANTS = [["8N2, RTS on", True, True, 0], ["8N1, RTS on", False, True, 0],
@@ -97,12 +105,144 @@ def cat_answer(cmd, khz):
             b"MD": b"MD2;", b"PS": b"PS1;", b"TQ": b"TQ0;"}.get(cmd)
 
 
+# ---------- Serielle Anschluesse ----------
+# Alle haben: setup, lines, ready (wartet hoechstens 0,1 s), read, write, close
+class PosixPort:
+    def __init__(self, path):
+        self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+        try:
+            fcntl.ioctl(self.fd, termios.TIOCEXCL)
+        except OSError:
+            pass
+
+    def setup(self, stop2, dtr, rts):
+        """19200 8N1 oder 8N2. False, wenn DTR/RTS nicht gehen."""
+        try:
+            a = termios.tcgetattr(self.fd)
+            a[0] = a[1] = a[3] = 0
+            a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
+            if stop2:
+                a[2] |= termios.CSTOPB
+            a[4] = a[5] = termios.B19200
+            a[6][termios.VMIN], a[6][termios.VTIME] = 0, 0
+            termios.tcsetattr(self.fd, termios.TCSANOW, a)
+        except termios.error as e:
+            raise OSError(*e.args)
+        try:
+            for bit, on in ((termios.TIOCM_DTR, dtr), (termios.TIOCM_RTS, rts)):
+                fcntl.ioctl(self.fd, termios.TIOCMBIS if on else termios.TIOCMBIC,
+                            struct.pack("i", bit))
+        except OSError:
+            return False
+        return True
+
+    def lines(self):
+        """CTS, DSR, DCD oder None"""
+        try:
+            v = struct.unpack("i", fcntl.ioctl(self.fd, termios.TIOCMGET, struct.pack("i", 0)))[0]
+        except OSError:
+            return None
+        return [bool(v & b) for b in (termios.TIOCM_CTS, termios.TIOCM_DSR, termios.TIOCM_CD)]
+
+    def ready(self):
+        return bool(select.select([self.fd], [], [], 0.1)[0])
+
+    def read(self):
+        try:
+            data = os.read(self.fd, 512)
+        except BlockingIOError:
+            return b""
+        if not data:
+            raise OSError("@gone")
+        return data
+
+    def write(self, data):
+        try:
+            return os.write(self.fd, data)
+        except BlockingIOError:
+            return 0
+
+    def close(self):
+        os.close(self.fd)
+
+
+if WINDOWS:
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.CreateFileW.restype = wintypes.HANDLE
+    k32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p,
+                                wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE]
+
+    class DCB(ctypes.Structure):
+        _fields_ = [("DCBlength", wintypes.DWORD), ("BaudRate", wintypes.DWORD),
+                    ("flags", wintypes.DWORD), ("wReserved", wintypes.WORD),
+                    ("XonLim", wintypes.WORD), ("XoffLim", wintypes.WORD),
+                    ("ByteSize", ctypes.c_ubyte), ("Parity", ctypes.c_ubyte),
+                    ("StopBits", ctypes.c_ubyte), ("chars", ctypes.c_ubyte * 5),
+                    ("wReserved1", wintypes.WORD)]
+
+    class ComStat(ctypes.Structure):
+        _fields_ = [("flags", wintypes.DWORD), ("cbInQue", wintypes.DWORD),
+                    ("cbOutQue", wintypes.DWORD)]
+
+    class WinPort:
+        def __init__(self, name):
+            # Lesen und Schreiben, exklusiv, OPEN_EXISTING
+            h = k32.CreateFileW("\\\\.\\" + name, 0xC0000000, 0, None, 3, 0, None)
+            if h in (None, wintypes.HANDLE(-1).value):
+                raise ctypes.WinError(ctypes.get_last_error())
+            self.h = wintypes.HANDLE(h)
+            # Lesen kehrt sofort zurueck, Schreiben wartet hoechstens 1 s
+            self.call("SetCommTimeouts", (wintypes.DWORD * 5)(0xFFFFFFFF, 0, 0, 0, 1000))
+
+        def call(self, name, *args):
+            if not getattr(k32, name)(self.h, *args):
+                raise ctypes.WinError(ctypes.get_last_error())
+
+        def setup(self, stop2, dtr, rts):
+            d = DCB()
+            d.DCBlength = ctypes.sizeof(d)
+            self.call("GetCommState", ctypes.byref(d))
+            d.BaudRate, d.ByteSize, d.Parity, d.StopBits = 19200, 8, 0, 2 if stop2 else 0
+            d.flags = 1 | (0x10 if dtr else 0) | (0x1000 if rts else 0)    # fBinary, DTR, RTS
+            self.call("SetCommState", ctypes.byref(d))
+            return bool(k32.EscapeCommFunction(self.h, 5 if dtr else 6)
+                        and k32.EscapeCommFunction(self.h, 3 if rts else 4))
+
+        def lines(self):
+            v = wintypes.DWORD()
+            if not k32.GetCommModemStatus(self.h, ctypes.byref(v)):
+                return None
+            return [bool(v.value & b) for b in (0x10, 0x20, 0x80)]
+
+        def ready(self):
+            for _ in range(5):
+                e, st = wintypes.DWORD(), ComStat()
+                self.call("ClearCommError", ctypes.byref(e), ctypes.byref(st))
+                if st.cbInQue:
+                    return True
+                time.sleep(0.02)
+            return False
+
+        def read(self):
+            buf, n = ctypes.create_string_buffer(512), wintypes.DWORD()
+            self.call("ReadFile", buf, 512, ctypes.byref(n), None)
+            return buf.raw[:n.value]
+
+        def write(self, data):
+            n = wintypes.DWORD()
+            self.call("WriteFile", bytes(data), len(data), ctypes.byref(n), None)
+            return n.value
+
+        def close(self):
+            k32.CloseHandle(self.h)
+
+
 # ---------- Verbindung ----------
 class Link:
     def __init__(self):
         self.lock = threading.RLock()        # Zustand und Schreiben
         self.xact = threading.Lock()         # eine Anfrage zur Zeit
-        self.fd = None
+        self.dev = None
         self.gen = 0
         self.port = ""
         self.mode = "cat"
@@ -117,7 +257,6 @@ class Link:
         self.event = threading.Condition()
         self.log = collections.deque(maxlen=400)
         self.logn = 0
-        self.demo = None
         self.raw = b""
         self.gap = 0                         # Pause zwischen den Bytes in s
         self.tset = 0
@@ -134,38 +273,18 @@ class Link:
         self.note(kind, data.hex(" ").upper() + "   |" + txt + "|")
 
     def configure(self, stop2, dtr, rts=False):
-        a = termios.tcgetattr(self.fd)
-        a[0] = a[1] = a[3] = 0
-        a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
-        if stop2:
-            a[2] |= termios.CSTOPB
-        a[4] = a[5] = termios.B19200
-        a[6][termios.VMIN], a[6][termios.VTIME] = 0, 0
-        termios.tcsetattr(self.fd, termios.TCSANOW, a)
-        self.dtr(dtr, rts)
-
-    def dtr(self, dtr, rts):
-        try:
-            for bit, on in ((termios.TIOCM_DTR, dtr), (termios.TIOCM_RTS, rts)):
-                fcntl.ioctl(self.fd, termios.TIOCMBIS if on else termios.TIOCMBIC,
-                            struct.pack("i", bit))
-        except OSError:
-            if self.port != DEMO:
-                self.note("info", "@nolines")
+        if not self.dev.setup(stop2, dtr, rts):
+            self.note("info", "@nolines")
 
     def note_lines(self):
         """Eingangsleitungen melden: zeigt, was am Stecker wirklich ankommt."""
-        try:
-            v = struct.unpack("i", fcntl.ioctl(self.fd, termios.TIOCMGET, struct.pack("i", 0)))[0]
-        except OSError:
-            return
-        self.note("info", "@lines|" + ", ".join(
-            "%s %s" % (n, "1" if v & b else "0") for n, b in
-            (("CTS", termios.TIOCM_CTS), ("DSR", termios.TIOCM_DSR), ("DCD", termios.TIOCM_CD))))
+        v = self.dev.lines()
+        if v:
+            self.note("info", "@lines|CTS %d, DSR %d, DCD %d" % tuple(v))
 
     def cable_test(self):
         """Bei gebruecktem Pin 2-3 kommt der gesendete Text zurueck."""
-        if self.fd is None:
+        if self.dev is None:
             raise ValueError("@notconn")
         if self.mode == "native":
             raise ValueError("@cablefine")
@@ -180,21 +299,15 @@ class Link:
     def open(self, port):
         self.close()
         with self.lock:
-            path = port
-            if port == DEMO:
-                self.demo = Demo()
-                path = self.demo.path
-            elif port not in ports():
+            if port not in ports():
                 raise ValueError("@portmissing|" + port)
             self.port = port
-            self.fd = os.open(path, os.O_RDWR | os.O_NOCTTY | os.O_NONBLOCK)
+            self.dev = Demo() if port == DEMO else WinPort(port) if WINDOWS else PosixPort(port)
             try:
-                if port != DEMO:
-                    fcntl.ioctl(self.fd, termios.TIOCEXCL)
                 self.configure(True, True, True)
             except Exception:
-                os.close(self.fd)
-                self.fd = None
+                self.dev.close()
+                self.dev = None
                 raise
             self.mode, self.verified, self.error, self.lost = "cat", False, "", 0
             self.gap = 0
@@ -206,33 +319,25 @@ class Link:
     def close(self):
         with self.lock:
             self.gen += 1
-            if self.fd is not None:
-                os.close(self.fd)
-                self.fd = None
+            if self.dev is not None:
+                self.dev.close()
+                self.dev = None
                 self.note("info", "@closed")
-            if self.demo:
-                self.demo.stop()
-                self.demo = None
             self.mode, self.verified = "cat", False
             self.target = self.status = self.progress = None
 
     def write(self, data, quiet=False):
         with self.lock:
-            if self.fd is None:
+            if self.dev is None:
                 raise ValueError("@notconn")
             end = time.time() + 2
             rest = data
             while rest:
-                try:
-                    if self.gap:
-                        rest = rest[os.write(self.fd, rest[:1]):]
-                        time.sleep(self.gap)
-                    else:
-                        rest = rest[os.write(self.fd, rest):]
-                except BlockingIOError:
-                    if time.time() > end:
-                        raise ValueError("@portstuck")
-                    time.sleep(0.01)
+                n = self.dev.write(rest[:1] if self.gap else rest)
+                rest = rest[n:]
+                if n == 0 and time.time() > end:
+                    raise ValueError("@portstuck")
+                time.sleep(self.gap if n else 0.01)
             if not quiet:
                 self.note_bytes("TX", data)
 
@@ -242,18 +347,16 @@ class Link:
             with self.lock:
                 if gen != self.gen:
                     return
-                fd = self.fd
+                dev = self.dev
             try:
-                if not select.select([fd], [], [], 0.1)[0]:
+                if not dev.ready():
                     continue
                 with self.lock:
                     if gen != self.gen:
                         return
-                    data = os.read(fd, 512)
+                    data = dev.read()
                 if not data:
-                    raise OSError("@gone")
-            except BlockingIOError:
-                continue
+                    continue
             except (OSError, ValueError) as e:
                 with self.lock:
                     if gen == self.gen:
@@ -339,7 +442,7 @@ class Link:
 
     def probe(self, quick=False):
         """Nur Status lesen (Kommando 1), in mehreren Varianten."""
-        if self.fd is None:
+        if self.dev is None:
             raise ValueError("@notconn")
         if self.verified:
             return True
@@ -389,7 +492,7 @@ class Link:
             if not c["auto"] or not self.wanted or not c["port"] or time.time() < later:
                 continue
             try:
-                if self.fd is None:
+                if self.dev is None:
                     if c["port"] in ports():
                         self.connect(c["port"])
                         later = time.time() + 5
@@ -400,12 +503,12 @@ class Link:
                     finally:
                         self.busy.release()
                     later = time.time() + 5
-            except (OSError, ValueError, TypeError, termios.error) as e:
+            except (OSError, ValueError, TypeError, AttributeError) as e:
                 self.note("info", "@autofail|%s" % e)
                 later = time.time() + 10
 
     def set_freq(self, khz, direction=None):
-        if self.fd is None:
+        if self.dev is None:
             raise ValueError("@notconn")
         khz = int(khz)
         lo, hi = limits()
@@ -443,61 +546,89 @@ class Link:
                              .get(r[0], "@ctlerr"))
 
     def state(self, since):
-        return {"connected": self.fd is not None, "port": self.port, "mode": self.mode,
+        return {"connected": self.dev is not None, "port": self.port, "mode": self.mode,
                 "target": self.target, "status": self.status, "progress": self.progress,
                 "lost": self.lost >= 3, "error": self.error, "ports": ports(),
-                "connecting": self.connecting, "conf": settings(), "rig": rig.state(),
+                "connecting": self.connecting, "quit": "--child" not in sys.argv, "conf": settings(), "rig": rig.state(),
                 "log": [e for e in list(self.log) if e[0] > since]}
 
 
 # ---------- Demo: einfacher simulierter Controller ----------
 class Demo:
+    mute = False                             # fuer Tests: Controller ausgeschaltet
+
     def __init__(self):
-        self.m, self.s = pty.openpty()
-        tty.setraw(self.s)
-        self.path = os.ttyname(self.s)
-        self.khz, self.dir, self.t0, self.run = 14200, 0, 0, True
-        self.thread = threading.Thread(target=self.loop, daemon=True)
-        self.thread.start()
+        self.khz, self.dir, self.t0 = 14200, 0, 0
+        self.dec, self.out = Decoder(), b""
 
-    def stop(self):
-        self.run = False
-        self.thread.join(1)
-        os.close(self.m)
-        os.close(self.s)
+    def setup(self, stop2, dtr, rts):
+        return True
 
-    def loop(self):
-        dec = Decoder()
-        while self.run:
-            if not select.select([self.m], [], [], 0.1)[0]:
-                continue
-            for seq, com, d in dec.feed(os.read(self.m, 512)):
-                t = time.time() - self.t0
-                res, out = 0, b""
-                if com == 1:
-                    out = struct.pack("<BBBHBBBBB", 32, 1, 0, self.khz, 0, self.dir,
-                                      0, 0x13, 7 if t < 4 else 0)
-                elif com == 2:
-                    self.khz, self.t0 = 0, time.time()
-                elif com == 3 and len(d) in (2, 3):
-                    f = d[0] | d[1] << 8
-                    if 6900 <= f <= 54000:
-                        self.khz, self.t0 = f, time.time()
-                        if len(d) == 3:
-                            self.dir = d[2]
-                    else:
-                        res = 2
-                elif com == 10:
-                    out = struct.pack("<HH", 900 if t < 4 else 0, min(60, int(t * 15)))
+    def lines(self):
+        return None
+
+    def ready(self):
+        if not self.out:
+            time.sleep(0.05)
+        return bool(self.out)
+
+    def read(self):
+        data, self.out = self.out, b""
+        return data
+
+    def close(self):
+        pass
+
+    def write(self, data):
+        for seq, com, d in [] if self.mute else self.dec.feed(data):
+            t = time.time() - self.t0
+            res, out = 0, b""
+            if com == 1:
+                out = struct.pack("<BBBHBBBBB", 32, 1, 0, self.khz, 0, self.dir,
+                                  0, 0x13, 7 if t < 4 else 0)
+            elif com == 2:
+                self.khz, self.t0 = 0, time.time()
+            elif com == 3 and len(d) in (2, 3):
+                f = d[0] | d[1] << 8
+                if 6900 <= f <= 54000:
+                    self.khz, self.t0 = f, time.time()
+                    if len(d) == 3:
+                        self.dir = d[2]
                 else:
-                    res = 1
-                os.write(self.m, pack(seq, res, out))
+                    res = 2
+            else:
+                res = 1
+            self.out += pack(seq, res, out)
+        return len(data)
 
 
 # ---------- Hilfen ----------
 def ports():
-    p = [x for x in sorted(glob.glob("/dev/cu.*"))
-         if not any(w in x for w in ("Bluetooth", "debug-console", "wlan-debug"))]
+    p = []
+    if WINDOWS:
+        try:
+            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"HARDWARE\DEVICEMAP\SERIALCOMM") as k:
+                p = [winreg.EnumValue(k, i)[1] for i in range(winreg.QueryInfoKey(k)[1])]
+        except OSError:
+            pass                             # kein COM-Port vorhanden
+        p.sort(key=lambda x: (len(x), x))
+    elif MAC:
+        p = [x for x in sorted(glob.glob("/dev/cu.*"))
+             if not any(w in x for w in ("Bluetooth", "debug-console", "wlan-debug"))]
+    else:
+        # by-id bleibt auch an einer anderen USB-Buchse gleich
+        p = sorted(glob.glob("/dev/serial/by-id/*"))
+        known = {os.path.realpath(x) for x in p}
+        for x in sorted(glob.glob("/dev/ttyUSB*") + glob.glob("/dev/ttyACM*") + glob.glob("/dev/ttyS*")):
+            try:
+                if "/ttyS" in x:             # nur wirklich vorhandene eingebaute Ports
+                    with open("/sys/class/tty/%s/type" % os.path.basename(x)) as f:
+                        if f.read().strip() == "0":
+                            continue
+            except OSError:
+                continue
+            if x not in known:
+                p.append(x)
     return p + [DEMO]
 
 
@@ -719,7 +850,8 @@ nav button:focus-visible{outline-offset:-3px}
 <label for="step" data-t="pull"></label><select id="step"><option value="0"></option><option value="25"></option><option value="50"></option><option value="100"></option></select>
 <label for="addr" data-t="rig"></label><input id="addr" spellcheck="false" autocomplete="off">
 <label for="lang" data-t="lang"></label><select id="lang"><option value="de">Deutsch</option><option value="en">English</option><option value="fr">Français</option><option value="es">Español</option><option value="pt">Português</option></select>
-<span class="l" data-t="web"></span><a id="web" href="http://127.0.0.1:8573/" target="_blank" rel="noopener">http://127.0.0.1:8573/</a></div></section>
+<span class="l" data-t="web"></span><a id="web" href="http://127.0.0.1:8573/" target="_blank" rel="noopener">http://127.0.0.1:8573/</a>
+<span id="ql"></span><button id="quit" data-t="quit" style="justify-self:start;padding:0 24px" hidden></button></div></section>
 <section id="p2" role="tabpanel" aria-labelledby="t2"><pre id="log" tabindex="0"></pre><div class="row"><button id="copy" data-t="copy"></button><button id="cable" data-t="cable"></button></div></section>
 </div>
 <p id="err" role="alert"></p>
@@ -760,6 +892,7 @@ pull:["Antenne nachziehen","Retune antenna","Réaccorder l'antenne","Reajustar l
 now:["sofort","immediately","immédiatement","al instante","imediatamente"],
 from:["ab {0} kHz","from {0} kHz","dès {0} kHz","desde {0} kHz","a partir de {0} kHz"],
 rig:["Funkgerät (rigctl)","Radio (rigctl)","Radio (rigctl)","Radio (rigctl)","Rádio (rigctl)"],
+quit:["Beenden","Quit","Quitter","Salir","Sair"],
 web:["Webseite","Web page","Page web","Página web","Página web"],
 lang:["Sprache","Language","Langue","Idioma","Idioma"],
 copy:["Protokoll kopieren","Copy log","Copier le journal","Copiar registro","Copiar registo"],
@@ -830,6 +963,7 @@ const sys=()=>{const c=(navigator.language||"").slice(0,2).toLowerCase();return 
 async function act(a,d={}){if(busy)return;busy=true;err("");draw();
  try{const r=await fetch("/api/"+a,{method:"POST",headers:{"X-Ultrabeam":"1"},body:JSON.stringify(d)});const j=await r.json();if(j.error){err(j.error);if(j.error=="@needport")tab(1)}return j}
  catch(e){err("@stopped")}finally{busy=false;tick()}}
+const short=p=>p.replace(/^\/dev\/(cu\.|serial\/by-id\/)?/,"");
 const cur=()=>st.mode=="native"&&st.status?st.status.khz:st.target,mhz=k=>(k/1000).toFixed(3).replace(".",L==1?".":",");
 document.querySelectorAll("[data-d]").forEach(e=>e.onclick=()=>act("freq",{khz:cur()+ +e.dataset.d}));
 document.querySelectorAll("[data-r]").forEach(e=>e.onclick=()=>act("freq",{khz:cur(),dir:+e.dataset.r}));
@@ -840,6 +974,7 @@ $("probe").onclick=()=>act("probe");
 $("fol").onchange=()=>act("follow",{on:$("fol").checked});
 const C=["port","ant","step","addr"];$("lang").onchange=()=>{const c=$("lang").value;if(st.conf)st.conf.lang=c;setLang(c);save()};for(const i of[...C,"auto"])$(i).onchange=save;function save(){const x=st.conf||{};return act("conf",{port:$("port").value||x.port||"",auto:$("auto").checked,ant:$("ant").value,step:+$("step").value,addr:$("addr").value,lang:$("lang").value})}
 $("web").onclick=e=>{if(window.webkit&&webkit.messageHandlers&&webkit.messageHandlers.size){e.preventDefault();act("browser")}};   // Mac-App: im Standardbrowser oeffnen
+$("quit").onclick=()=>act("quit");
 $("cable").onclick=async()=>{if(!confirm(t("cableask")))return;const j=await act("cable");if(j&&!j.error)err(j.ok?"@cableok":"@cablebad")};
 $("copy").onclick=()=>{const a=document.createElement("textarea");a.value=$("log").textContent;document.body.append(a);a.select();const k=document.execCommand("copy");a.remove();$("copy").textContent=t(k?"copied":"nocopy");setTimeout(()=>$("copy").textContent=t("copy"),1500)};
 function draw(){const c=st.connected,nat=c&&st.mode=="native",k=c?cur():null,g=st.rig||{},mv=nat&&st.status.moving;
@@ -850,17 +985,17 @@ function draw(){const c=st.connected,nat=c&&st.mode=="native",k=c?cur():null,g=s
  $("s").textContent=s;$("s").className=mv&&g.ptt?"w":"";
  const a=st.conf||{ant:"20",port:""},w=st.connecting||busy&&!c;
  $("con").textContent=t(w?"connecting":c?"disconnect":"connect");$("con").disabled=busy||w;$("port").disabled=c||busy||w;
- $("name").textContent=a.port?a.port.replace("/dev/cu.",""):t("noport");
+ $("name").textContent=a.port?short(a.port):t("noport");
  [...$("bands").children].forEach((e,i)=>{e.hidden=a.ant=="20"&&i<2;e.disabled=!c||busy;e.className=k>=B[i][2]&&k<=B[i][3]?"on":""});
  document.querySelectorAll("[data-d]").forEach(e=>e.disabled=!k||busy);$("ok").disabled=!c||busy;
  document.querySelectorAll("[data-r]").forEach(e=>{e.disabled=!nat||!k||busy;e.className=nat&&st.status.dir==e.dataset.r?"on":""});
- $("ret").disabled=!nat||busy;$("hint").hidden=!c||nat||busy||w;$("cable").disabled=!c||nat||busy;
+ $("quit").hidden=$("ql").hidden=!st.quit;$("ret").disabled=!nat||busy;$("hint").hidden=!c||nat||busy||w;$("cable").disabled=!c||nat||busy;
  if(!busy)$("fol").checked=!!g.follow;
  $("rs").textContent=g.follow?(g.khz?mhz(g.khz)+" · ":"")+tr(g.text):"";$("rs").className=g.wait?"o":"";$("rs").title=$("rs").textContent;
  if(st.conf&&!busy){for(const i of C)if(document.activeElement!==$(i))$(i).value=st.conf[i];$("auto").checked=st.conf.auto;if(document.activeElement!==$("lang"))$("lang").value=LN[L]}}
 async function tick(){try{st=await(await fetch("/api/state?since="+n)).json();if(downs>1)err("");downs=0;
  if(!busy)setLang(st.conf.lang||sys());const v=st.conf.port,P=st.ports.includes(v)?st.ports:[v,...st.ports],g=P.join();
- if(g!=sig){sig=g;$("port").replaceChildren(...P.map(p=>{const x=p.replace("/dev/cu.","");return new Option(!p?t("choose"):st.ports.includes(p)?x:t("unplugged",x),p)}));$("port").value=v}
+ if(g!=sig){sig=g;$("port").replaceChildren(...P.map(p=>{const x=short(p);return new Option(!p?t("choose"):st.ports.includes(p)?x:t("unplugged",x),p)}));$("port").value=v}
  if(st.error)err(st.error);else if(se)err("");se=st.error;
  for(const l of st.log){if(l[0]<=n)continue;n=l[0];lines.push(l);if(lines.length>1000)lines.shift();$("log").append(line(l));$("log").scrollTop=1e9}draw()}
  catch(e){if(++downs>1){st={ports:[]};draw();err("@stopped")}}}
@@ -870,6 +1005,7 @@ function fit(){const h=M.offsetHeight;if(W){if(h!=lh)W.postMessage(lh=h);return}
  const k=Math.min(innerWidth/600,innerHeight/h);M.style.transform="translateX("+Math.max(0,(innerWidth-600*k)/2)+"px) scale("+k+")"}
 if(!W){document.body.style.overflow="hidden";Object.assign(M.style,{position:"absolute",top:0,left:0,width:"600px",transformOrigin:"0 0"});addEventListener("resize",fit)}
 new ResizeObserver(fit).observe(M);
+addEventListener("pagehide",()=>navigator.sendBeacon("/api/bye"));
 tick();setInterval(()=>{if(!busy)tick()},700);
 </script></body></html>"""
 
@@ -878,6 +1014,9 @@ rig = Rig()
 
 
 class Web(BaseHTTPRequestHandler):
+    polled = left = 0                        # letzte Abfrage, letztes Schliessen
+    window = False                           # Seite laeuft in einem eigenen Fenster
+
     def log_message(self, *a):
         pass
 
@@ -903,6 +1042,7 @@ class Web(BaseHTTPRequestHandler):
         if path == "/":
             self.reply(HTML.encode(), "text/html")
         elif path == "/api/state":
+            Web.polled = time.time()
             v = q.replace("since=", "")
             self.reply(link.state(int(v) if v.isdigit() else 0))
         else:
@@ -911,6 +1051,9 @@ class Web(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local():
             return
+        if self.path == "/api/bye":          # Seite geschlossen oder neu geladen
+            Web.left = time.time()
+            return self.reply({"ok": True})
         if not self.headers.get("X-Ultrabeam"):      # schuetzt vor fremden Webseiten
             return self.reply({"error": "Nicht erlaubt"}, code=403)
         try:
@@ -948,47 +1091,101 @@ class Web(BaseHTTPRequestHandler):
                      port=str(d["port"]), auto=d["auto"] is True,
                      lang=d.get("lang") if d.get("lang") in LANGS else "")
             elif a == "/api/browser":
-                subprocess.run(["open", "http://127.0.0.1:%d/" % HTTP_PORT], check=True, timeout=10)
+                if MAC:
+                    subprocess.run(["open", URL], check=True, timeout=10)
+                else:
+                    webbrowser.open(URL)
+            elif a == "/api/quit":
+                stop.set()
             elif a == "/api/cable":
                 ok = link.cable_test()
             else:
                 raise ValueError("Unbekannt")
             self.reply({"ok": ok})
-        except (OSError, ValueError, KeyError, TypeError, termios.error, subprocess.SubprocessError) as e:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError) as e:
             link.note("info", "@error|%s" % e)
             self.reply({"error": str(e)})
 
 
-def show():
-    url = "http://127.0.0.1:%d/" % HTTP_PORT
-    if sys.platform == "darwin" and "--no-browser" not in sys.argv:
-        chrome = "/Applications/Google Chrome.app"
-        cmd = ["open", "-na", chrome, "--args", "--app=" + url] if os.path.isdir(chrome) else ["open", url]
-        subprocess.run(cmd)
+stop = threading.Event()
+
+
+class Server(ThreadingHTTPServer):
+    daemon_threads = True
+    allow_reuse_address = not WINDOWS        # unter Windows liefe die App sonst doppelt
+
+
+def browser():
+    """Browser, der die Seite als eigenes Fenster ohne Adresszeile zeigen kann."""
+    if WINDOWS:
+        for base in ("ProgramFiles(x86)", "ProgramFiles", "LocalAppData"):
+            for exe in (r"Microsoft\Edge\Application\msedge.exe", r"Google\Chrome\Application\chrome.exe"):
+                p = os.path.join(os.environ.get(base, ""), exe)
+                if os.path.isabs(p) and os.path.isfile(p):
+                    return p
+        return None
+    for n in ("google-chrome", "google-chrome-stable", "chromium", "chromium-browser",
+              "microsoft-edge", "microsoft-edge-stable", "brave-browser"):
+        if shutil.which(n):
+            return shutil.which(n)
+    return None
+
+
+def show(owner):
+    """Seite zeigen. Schliesst man das eigene Fenster, endet auch die App (owner)."""
+    if "--no-browser" in sys.argv:
+        return
+    if MAC:
+        subprocess.run(["open", URL])
+        return
+    exe = browser()
+    if exe:
+        base = os.environ.get("LocalAppData") if WINDOWS else os.path.expanduser("~/.local/share")
+        t = time.time()
+        try:
+            p = subprocess.Popen([exe, "--app=" + URL, "--window-size=620,580", "--no-first-run",
+                                  "--no-default-browser-check", "--disable-background-mode",
+                                  "--user-data-dir=" + os.path.join(base or os.path.expanduser("~"), "Ultrabeam", "browser")],
+                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except OSError:
+            p = None
+        if p and not owner:
+            return
+        if p:
+            Web.window = True
+            code = p.wait()
+            if time.time() - t > 5:
+                stop.set()
+                return
+            if code == 0:                    # an einen laufenden Browser uebergeben
+                return
+            Web.window = False
+    webbrowser.open(URL)
 
 
 def main():
     try:
-        srv = ThreadingHTTPServer(("127.0.0.1", HTTP_PORT), Web)
+        srv = Server(("127.0.0.1", HTTP_PORT), Web)
     except OSError:
-        print("Port %d ist belegt, die App laeuft vermutlich schon." % HTTP_PORT)
-        show()
+        print("Port %d is in use, the app is probably already running." % HTTP_PORT)
+        show(False)
         return
-    srv.daemon_threads = True
     rig.set(load().get("follow", False), hold=True)
     threading.Thread(target=link.auto, daemon=True).start()
     threading.Thread(target=srv.serve_forever, daemon=True).start()
-    print("Ultrabeam: http://127.0.0.1:%d/" % HTTP_PORT, flush=True)
-    show()
-    stop = threading.Event()
+    print("Ultrabeam: " + URL, flush=True)
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda *a: stop.set())
-    parent = os.getppid()
+    threading.Thread(target=show, args=(True,), daemon=True).start()
+    parent = os.getppid() if "--child" in sys.argv else None
     while not stop.wait(1):
-        if "--child" in sys.argv and os.getppid() != parent:
+        if parent and os.getppid() != parent:
             break                            # die Mac-App ist weg
+        if Web.window and Web.left and time.time() - max(Web.left, Web.polled) > 4:
+            break                            # Fenster zu und keine Seite mehr offen
+    time.sleep(0.3)                          # letzte Antwort noch senden
     link.close()
-    print("Beendet.")
+    print("Ended.")
 
 
 if __name__ == "__main__":

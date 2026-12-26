@@ -1,29 +1,128 @@
 #!/bin/bash
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 OE4JHW
-# Builds the Mac app "Ultrabeam" from ultrabeam.py, with its own window.
-# Needs swiftc (Apple Command Line Tools). If missing: xcode-select --install
+# Builds the Ultrabeam app from ultrabeam.py.
+#   bash build_app.sh            asks for the system
+#   bash build_app.sh mac        app in Applications (only on a Mac, needs swiftc)
+#   bash build_app.sh linux      dist/Ultrabeam-linux.tar.gz   (on any system)
+#   bash build_app.sh windows    dist/Ultrabeam-windows.zip    (on any system)
 set -eu
-HIER="$(cd "$(dirname "$0")" && pwd)"
-PY="$HIER/ultrabeam.py"
-[ -f "$PY" ] || { echo "ultrabeam.py must be in the same folder: $HIER"; exit 1; }
-grep -q 'LANGS = (' "$PY" || { echo "This ultrabeam.py is too old. Please download the current one."; exit 1; }
+HERE="$(cd "$(dirname "$0")" && pwd)"
+PY="$HERE/ultrabeam.py"
+[ -f "$PY" ] || { echo "ultrabeam.py must be in the same folder: $HERE"; exit 1; }
+grep -q 'class WinPort' "$PY" || { echo "This ultrabeam.py is too old. Please download the current one."; exit 1; }
+command -v python3 >/dev/null || { echo "python3 is missing. Please install it first."; exit 1; }
+TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
+
+# Python for the Windows package, so that users need not install anything
+WINPY_TAG=20261215
+WINPY_VER=3.13.18
+WINPY_SHA=8eeb270d51cc9cd544cb6c314719f170b251859b61016ec7915494d016ef5932
+
+build_linux() {
+  local D="$TMP/Ultrabeam"
+  mkdir -p "$D" "$HERE/dist"
+  cp "$PY" "$D/"
+  if [ -f "$HERE/LICENSE" ]; then cp "$HERE/LICENSE" "$D/"; fi
+  cat > "$D/install.sh" <<'I'
+#!/bin/sh
+# Installs Ultrabeam for the current user. Remove with: sh install.sh remove
+set -eu
+APP="$HOME/.local/share/Ultrabeam"
+MENU="$HOME/.local/share/applications/ultrabeam.desktop"
+if [ "${1:-}" = remove ]; then
+  rm -f "$MENU" "$APP/ultrabeam.py" "$APP/LICENSE"
+  rm -rf "$APP/browser"
+  rmdir "$APP" 2>/dev/null || true
+  echo "Ultrabeam was removed."; exit 0
+fi
+command -v python3 >/dev/null || { echo "python3 is missing. Please install it first."; exit 1; }
+cd "$(dirname "$0")"
+mkdir -p "$APP" "$(dirname "$MENU")"
+cp ultrabeam.py "$APP/"
+if [ -f LICENSE ]; then cp LICENSE "$APP/"; fi
+cat > "$MENU" <<M
+[Desktop Entry]
+Type=Application
+Name=Ultrabeam
+Comment=Ultrabeam antenna control
+Exec=python3 "$APP/ultrabeam.py"
+Icon=network-wireless
+Categories=HamRadio;Utility;
+Terminal=false
+M
+echo "Done. Start Ultrabeam from the application menu, or with:"
+echo "  python3 \"$APP/ultrabeam.py\""
+G="$(stat -c %G /dev/ttyUSB0 2>/dev/null || stat -c %G /dev/ttyS0 2>/dev/null || echo dialout)"
+if ! id -nG | tr ' ' '\n' | grep -qx "$G"; then
+  echo "Your user may not access serial ports yet. Run this once, then log out and in:"
+  echo "  sudo usermod -aG $G $(id -un)"
+fi
+I
+  python3 - "$TMP" "$HERE/dist/Ultrabeam-linux.tar.gz" <<'P'
+import sys, tarfile
+def meta(t):
+    t.uid = t.gid = 0
+    t.uname = t.gname = "root"
+    t.mode = 0o755 if t.isdir() or t.name.endswith(".sh") else 0o644
+    return t
+with tarfile.open(sys.argv[2], "w:gz") as f:
+    f.add(sys.argv[1] + "/Ultrabeam", "Ultrabeam", filter=meta)
+P
+  echo "Done: $HERE/dist/Ultrabeam-linux.tar.gz"
+  echo "On the Linux computer: unpack it and run  sh install.sh"
+}
+
+build_windows() {
+  local F="cpython-$WINPY_VER%2B$WINPY_TAG-x86_64-pc-windows-msvc-install_only_stripped.tar.gz"
+  mkdir -p "$HERE/dist"
+  echo "Downloading Python for Windows (22 MB) ..."
+  curl -fL --progress-bar -o "$TMP/python.tar.gz" \
+    "https://github.com/astral-sh/python-build-standalone/releases/download/$WINPY_TAG/$F" || {
+    echo "The download failed."; exit 1; }
+  python3 - "$TMP/python.tar.gz" "$WINPY_SHA" "$HERE" <<'P'
+import hashlib, os, sys, tarfile, zipfile
+src, sha, here = sys.argv[1:]
+with open(src, "rb") as f:
+    if hashlib.sha256(f.read()).hexdigest() != sha:
+        sys.exit("The download is damaged (wrong checksum).")
+SKIP = ("include/", "libs/", "tcl/", "Scripts/", "Lib/site-packages/", "Lib/test/", "Lib/idlelib/",
+        "Lib/tkinter/", "Lib/turtledemo/", "Lib/ensurepip/", "Lib/sqlite3/", "Lib/pydoc_data/",
+        "DLLs/_tkinter", "DLLs/tcl", "DLLs/tk", "DLLs/sqlite3", "DLLs/_sqlite3", "DLLs/_test")
+CMD = '@echo off\r\nstart "" "%~dp0python\\pythonw.exe" "%~dp0ultrabeam.py"\r\n'
+out = os.path.join(here, "dist", "Ultrabeam-windows.zip")
+with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
+    z.writestr("Ultrabeam/Ultrabeam.cmd", CMD)
+    z.write(os.path.join(here, "ultrabeam.py"), "Ultrabeam/ultrabeam.py")
+    if os.path.isfile(os.path.join(here, "LICENSE")):
+        z.write(os.path.join(here, "LICENSE"), "Ultrabeam/LICENSE.txt")
+    with tarfile.open(src) as t:
+        for m in t:
+            n = m.name[len("python/"):]
+            if m.isfile() and not n.startswith(SKIP) and "__pycache__" not in n:
+                z.writestr("Ultrabeam/python/" + n, t.extractfile(m).read())
+P
+  echo "Done: $HERE/dist/Ultrabeam-windows.zip"
+  echo "On the Windows computer: unpack it completely and double-click Ultrabeam.cmd"
+}
+
+build_mac() {
+[ "$(uname)" = Darwin ] || [ -n "${FORCE_MAC:-}" ] || { echo "The Mac app can only be built on a Mac."; exit 1; }
 PYTHON="$(python3 -c 'import sys; print(sys.executable)')"
 xcrun --find swiftc >/dev/null 2>&1 || {
   echo "swiftc is missing. Please run once: xcode-select --install"
   echo "Then start this script again."; exit 1; }
-ZIEL="${ZIEL:-/Applications}"
-[ -w "$ZIEL" ] || { ZIEL="$HOME/Applications"; mkdir -p "$ZIEL"; }
-APP="$ZIEL/Ultrabeam.app"
+TARGET="${TARGET:-/Applications}"
+[ -w "$TARGET" ] || { TARGET="$HOME/Applications"; mkdir -p "$TARGET"; }
+APP="$TARGET/Ultrabeam.app"
 if pgrep -f "Ultrabeam.app/Contents" >/dev/null; then
   echo "Please quit the running Ultrabeam app first."; exit 1
 fi
-TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
-NEU="$TMP/Ultrabeam.app"; RES="$NEU/Contents/Resources"
-mkdir -p "$NEU/Contents/MacOS" "$RES"
+NEW="$TMP/Ultrabeam.app"; RES="$NEW/Contents/Resources"
+mkdir -p "$NEW/Contents/MacOS" "$RES"
 cp "$PY" "$RES/ultrabeam.py"
 printf '%s' "$PYTHON" > "$RES/python.txt"
-cat > "$NEU/Contents/Info.plist" <<'P'
+cat > "$NEW/Contents/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -31,8 +130,8 @@ cat > "$NEU/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>Ultrabeam</string>
 <key>CFBundleIdentifier</key><string>at.oe4jhw.ultrabeam</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.3</string>
-<key>CFBundleVersion</key><string>4</string>
+<key>CFBundleShortVersionString</key><string>1.4</string>
+<key>CFBundleVersion</key><string>5</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>de</string><string>en</string><string>fr</string><string>es</string><string>pt</string></array>
 <key>NSHighResolutionCapable</key><true/>
@@ -194,8 +293,24 @@ app.setActivationPolicy(.regular)
 app.run()
 S
 echo "Building the app ..."
-xcrun swiftc -swift-version 5 -suppress-warnings -O -o "$NEU/Contents/MacOS/Ultrabeam" "$TMP/main.swift" || {
+xcrun swiftc -swift-version 5 -suppress-warnings -O -o "$NEW/Contents/MacOS/Ultrabeam" "$TMP/main.swift" || {
   echo "The build failed. Your existing app was not changed."; exit 1; }
-codesign --force --sign - "$NEU"
-rm -rf "$APP"; mv "$NEU" "$APP"
+codesign --force --sign - "$NEW"
+rm -rf "$APP"; mv "$NEW" "$APP"
 echo "Done: $APP"
+}
+
+CHOICE="${1:-}"
+if [ -z "$CHOICE" ]; then
+  echo "Build the Ultrabeam app for:"
+  echo "  1  Mac"
+  echo "  2  Linux"
+  echo "  3  Windows"
+  read -r -p "Your choice (1-3): " CHOICE
+fi
+case "$CHOICE" in
+  1|mac|Mac|macos|macOS) build_mac ;;
+  2|linux|Linux) build_linux ;;
+  3|windows|Windows|win) build_windows ;;
+  *) echo "Please choose mac, linux or windows."; exit 1 ;;
+esac

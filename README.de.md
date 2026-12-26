@@ -1,6 +1,6 @@
-# Ultrabeam-Steuerung für macOS
+# Ultrabeam-Steuerung für Mac, Linux und Windows
 
-Steuert eine [Ultrabeam](https://www.ultrabeam.it)-Antenne mit dem **alten Controller** (dem Vorgänger des RCU-06) vom Mac aus, über RS-232.
+Steuert eine [Ultrabeam](https://www.ultrabeam.it)-Antenne mit dem **alten Controller** (dem Vorgänger des RCU-06) vom Computer aus, über RS-232.
 
 *[English](README.md)*
 
@@ -14,31 +14,45 @@ Steuert eine [Ultrabeam](https://www.ultrabeam.it)-Antenne mit dem **alten Contr
 - Antennen von 20 bis 6 m oder 40 bis 6 m
 - Verbindet sich auf Wunsch automatisch, auch wenn Adapter oder Controller erst später eingeschaltet werden
 - Deutsch, Englisch, Französisch, Spanisch und Portugiesisch
-- Eigenes Mac-Fenster und dieselbe Seite im Browser auf demselben Mac: `http://127.0.0.1:8573/`
+- Eigenes Fenster und dieselbe Seite im Browser auf demselben Computer: `http://127.0.0.1:8573/`
 
 ## Was getestet ist
 
-- Alter Controller mit **Firmware 1.32**, Antenne für 6 bis 20 m und FTDI-Adapter von USB auf RS-232: Frequenz, Richtung, Einfahren und Rückmeldung funktionieren.
+- **Mac**, alter Controller mit **Firmware 1.32**, Antenne für 6 bis 20 m und FTDI-Adapter von USB auf RS-232: Frequenz, Richtung, Einfahren und Rückmeldung funktionieren.
+- **Linux und Windows:** nur mit simuliertem Controller getestet, noch nicht mit einem echten.
 - Andere Firmware-Versionen, der RCU-06 und Antennen für 40 m sind **nicht** getestet. Rückmeldungen gern als Issue.
 
 ## Das brauchst du
 
-- Einen Mac mit den Command Line Tools von Apple (`xcode-select --install`)
+- Einen Computer mit macOS, Linux oder Windows 10/11 (64 Bit)
 - Einen USB-RS-232-Adapter mit echten RS-232-Pegeln (nicht TTL), der **DTR** führt
 - Ein 9-poliges serielles Kabel mit allen Adern zur RS-232-Buchse des Controllers (Funkgerät/PC), nicht zum Firmware-Upgrade-Anschluss
 
 Es müssen keine Pins gebrückt werden. DTR an Pin 4 schaltet den Controller auf sein eigenes Protokoll.
 
-## Installieren
+## Bauen und installieren
 
-1. Dieses Repository herunterladen (**Code > Download ZIP**) und entpacken.
-2. Das Terminal im Ordner öffnen und ausführen:
-   ```bash
-   bash ultrabeam_app_bauen.sh
-   ```
-3. **Ultrabeam** aus „Programme“ starten. Unter **Einstellungen** den COM-Port wählen, dann auf dem Hauptschirm **Verbinden** drücken.
+Dieses Repository herunterladen (**Code > Download ZIP**), entpacken, im Ordner ein Terminal öffnen und das Skript auf einem Mac oder Linux-Computer ausführen:
 
-Mit dem Anschluss **Demo** lässt sich die App ohne Controller ausprobieren. Zum Aktualisieren die App beenden und das Skript erneut ausführen. Die Einstellungen bleiben erhalten.
+```bash
+bash build_app.sh
+```
+
+Es fragt nach dem System. Du kannst es auch direkt angeben:
+
+| Befehl | Ergebnis | Baubar auf |
+|---|---|---|
+| `bash build_app.sh mac` | **Ultrabeam** in „Programme“ | nur Mac |
+| `bash build_app.sh linux` | `dist/Ultrabeam-linux.tar.gz` | Mac, Linux |
+| `bash build_app.sh windows` | `dist/Ultrabeam-windows.zip` | Mac, Linux |
+
+- **Mac:** Braucht die Command Line Tools von Apple. Fehlen sie, einmal `xcode-select --install` ausführen.
+- **Linux:** Datei auf dem Linux-Computer entpacken und `sh install.sh` ausführen. Nötig ist Python ab 3.8. Das Skript sagt dir, falls dein Benutzer noch nicht auf serielle Anschlüsse zugreifen darf. Mit Chrome, Chromium, Edge oder Brave bekommt die App ein eigenes Fenster, sonst öffnet sie sich im Standardbrowser.
+- **Windows:** ZIP-Datei vollständig entpacken und `Ultrabeam.cmd` doppelklicken. Python ist enthalten, es muss nichts installiert werden. Beim ersten Start kann Windows warnen, weil die App nicht signiert ist.
+
+Danach unter **Einstellungen** den COM-Port wählen und auf dem Hauptschirm **Verbinden** drücken. Mit dem Anschluss **Demo** lässt sich die App ohne Controller ausprobieren.
+
+Schließen des Fensters beendet die App. Hat sie sich stattdessen im Standardbrowser geöffnet, nimm **Einstellungen > Beenden**.
 
 ## Dem Funkgerät folgen
 
@@ -61,5 +75,7 @@ Die App liest nur Frequenz und Sendestatus und verstellt am Funkgerät nichts. V
 ## Lizenz
 
 [GPL-3.0](LICENSE). 73, OE4JHW
+
+Das Windows-Paket enthält Python aus [python-build-standalone](https://github.com/astral-sh/python-build-standalone) unter eigener Lizenz (`python/LICENSE.txt`).
 
 Dies ist ein privates Amateurfunkprojekt ohne Verbindung zu Ultrabeam oder WiMo. Benutzung auf eigene Gefahr.

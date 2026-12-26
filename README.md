@@ -1,6 +1,6 @@
-# Ultrabeam Control for macOS
+# Ultrabeam Control for Mac, Linux and Windows
 
-Control an [Ultrabeam](https://www.ultrabeam.it) antenna with the **old controller** (the one before the RCU-06) from a Mac, over RS-232.
+Control an [Ultrabeam](https://www.ultrabeam.it) antenna with the **old controller** (the one before the RCU-06) from a computer, over RS-232.
 
 *[Deutsche Anleitung](README.de.md)*
 
@@ -14,31 +14,45 @@ Control an [Ultrabeam](https://www.ultrabeam.it) antenna with the **old controll
 - Antennas for 20 to 6 m or 40 to 6 m
 - Connects automatically if you want, also when the adapter or the controller is switched on later
 - English, German, French, Spanish and Portuguese
-- Own Mac window, plus the same page in a browser on the same Mac: `http://127.0.0.1:8573/`
+- Own window, plus the same page in a browser on the same computer: `http://127.0.0.1:8573/`
 
 ## What was tested
 
-- Old controller with **firmware 1.32**, a 6 to 20 m antenna and an FTDI USB to RS-232 adapter: frequency, direction, retract and feedback work.
+- **Mac**, old controller with **firmware 1.32**, a 6 to 20 m antenna and an FTDI USB to RS-232 adapter: frequency, direction, retract and feedback work.
+- **Linux and Windows:** tested with a simulated controller only, not yet with a real one.
 - Other firmware versions, the RCU-06 and 40 m antennas have **not** been tested. Reports are welcome as an issue.
 
 ## You need
 
-- A Mac with the Apple Command Line Tools (`xcode-select --install`)
+- A computer with macOS, Linux or Windows 10/11 (64 bit)
 - A USB to RS-232 adapter with real RS-232 levels (not TTL) that carries **DTR**
 - A 9-pin serial cable, all wires connected, to the RS-232 socket of the controller (radio/PC), not to the firmware upgrade port
 
 No pins need to be bridged. DTR on pin 4 switches the controller to its own protocol.
 
-## Install
+## Build and install
 
-1. Download this repository (**Code > Download ZIP**) and unpack it.
-2. Open Terminal in the folder and run:
-   ```bash
-   bash ultrabeam_app_bauen.sh
-   ```
-3. Start **Ultrabeam** from Applications. Select the COM port under **Settings**, then press **Connect** on the main screen.
+Download this repository (**Code > Download ZIP**), unpack it, open a terminal in the folder and run the script on a Mac or Linux computer:
 
-Port **Demo** lets you try the app without a controller. To update, quit the app and run the script again. Your settings are kept.
+```bash
+bash build_app.sh
+```
+
+It asks for the system. You can also name it directly:
+
+| Command | Result | Can be built on |
+|---|---|---|
+| `bash build_app.sh mac` | **Ultrabeam** in Applications | Mac only |
+| `bash build_app.sh linux` | `dist/Ultrabeam-linux.tar.gz` | Mac, Linux |
+| `bash build_app.sh windows` | `dist/Ultrabeam-windows.zip` | Mac, Linux |
+
+- **Mac:** needs the Apple Command Line Tools. If they are missing, run `xcode-select --install` once.
+- **Linux:** unpack the file on the Linux computer and run `sh install.sh`. It needs Python 3.8 or newer, and tells you if your user may not access serial ports yet. Chrome, Chromium, Edge or Brave gives the app its own window; otherwise it opens in your default browser.
+- **Windows:** unpack the ZIP file completely and double-click `Ultrabeam.cmd`. Python is included, nothing needs to be installed. Windows may warn at the first start because the app is not signed.
+
+Then select the COM port under **Settings** and press **Connect** on the main screen. Port **Demo** lets you try the app without a controller.
+
+Closing the window ends the app. If it opened in your default browser instead, use **Settings > Quit**.
 
 ## Following the radio
 
@@ -61,5 +75,7 @@ The app only reads the frequency and the TX status; it never changes anything on
 ## License
 
 [GPL-3.0](LICENSE). 73, OE4JHW
+
+The Windows package contains Python from [python-build-standalone](https://github.com/astral-sh/python-build-standalone) under its own license (`python/LICENSE.txt`).
 
 This is a private amateur radio project. It is not connected to Ultrabeam or WiMo. Use at your own risk.
