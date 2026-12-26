@@ -2,7 +2,7 @@
 
 Control an [Ultrabeam](https://www.ultrabeam.it) antenna with the **old controller** (the one before the RCU-06) from a computer, over RS-232.
 
-*[Deutsche Anleitung](README.de.md)*
+**[User manual](MANUAL.md)** ([PDF](docs/Ultrabeam-Manual.pdf)) · [Deutsche Kurzanleitung](README.de.md)
 
 <img src="docs/main-en.png" alt="Main screen" width="400"> <img src="docs/settings-en.png" alt="Settings" width="400">
 
@@ -16,9 +16,15 @@ Control an [Ultrabeam](https://www.ultrabeam.it) antenna with the **old controll
 - English, German, French, Spanish and Portuguese
 - Own window, plus the same page in a browser on the same computer: `http://127.0.0.1:8573/`
 
+## Download
+
+- **Windows 10/11 (64 bit):** [Ultrabeam-windows.zip](downloads/Ultrabeam-windows.zip): unpack completely, double-click `Ultrabeam.cmd`
+- **Linux:** [Ultrabeam-linux.tar.gz](downloads/Ultrabeam-linux.tar.gz): unpack, run `sh install.sh`
+- **Mac:** [build it yourself](#build-and-install) with one command
+
 ## What was tested
 
-- **Mac**, old controller with **firmware 1.32**, a 6 to 20 m antenna and an FTDI USB to RS-232 adapter: frequency, direction, retract and feedback work.
+- **Mac**, old controller with **firmware 1.32**, a 6 to 20 m antenna and an FTDI USB to RS-232 adapter: frequency, direction, retract and feedback work. The serial part was then rewritten for all three systems (version 1.4); this version has only been tested with a simulated controller.
 - **Linux and Windows:** tested with a simulated controller only, not yet with a real one.
 - Other firmware versions, the RCU-06 and 40 m antennas have **not** been tested. Reports are welcome as an issue.
 
