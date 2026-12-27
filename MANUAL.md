@@ -1,8 +1,8 @@
 # Ultrabeam Control – User Manual
 
-For Mac, Linux and Windows, version 1.4
+For Mac, Linux and Windows, version 1.5
 
-This app controls an Ultrabeam antenna with the **old controller** (the one before the RCU-06) over RS-232. It sets frequency and direction, retracts the elements, shows what the controller reports, and can follow your radio.
+This app controls **Ultrabeam** antennas (old controller and RCU-06) and **SteppIR** antennas (SDA 100 and SDA 2000) over a serial port. It sets frequency and direction, retracts the elements, shows what the controller reports, and can follow your radio.
 
 > ⚠️ **Do not transmit while the elements are moving.** The app shows when they move, but it does not lock your transmitter.
 
@@ -22,20 +22,42 @@ This app controls an Ultrabeam antenna with the **old controller** (the one befo
 
 ## 1. What you need
 
-- An Ultrabeam antenna with the old controller
+- One of these controllers:
+   - Ultrabeam, old controller (the one before the RCU-06)
+   - Ultrabeam RCU-06
+   - SteppIR SDA 100 or SDA 2000
 - A computer with macOS, Linux or Windows 10/11 (64 bit)
-- A USB to RS-232 adapter with real RS-232 levels. A TTL adapter (3.3 or 5 V) does not work.
-- A normal 9-pin serial cable, straight through, male to female
-
-The adapter and the cable must carry **DTR (pin 4)**. This signal switches the controller to its own protocol. No pins need to be bridged.
+- The right cable, see the next chapter
+- For RS-232: a USB to RS-232 adapter with real RS-232 levels. A TTL adapter (3.3 or 5 V) does not work.
 
 ## 2. Connecting the controller
 
-1. Plug the adapter into the computer.
-2. Connect the cable to the RS-232 socket of the controller, the one for the radio or PC. **Do not use the firmware upgrade port.**
-3. Switch the controller on.
+### Ultrabeam, old controller
 
-Only one device can use this socket. If your radio was connected here, let the app follow the radio instead (see [chapter 6](#6-following-the-radio)).
+Use a normal 9-pin serial cable, straight through, male to female, on the RS-232 socket for the radio or PC. **Do not use the firmware upgrade port.** The adapter and the cable must carry **DTR (pin 4)**. This signal switches the controller to its own protocol. No pins need to be bridged.
+
+### Ultrabeam RCU-06
+
+Connect the **USB** port of the controller directly to the computer. You can also use the DATA IN socket with an RS-232 adapter; then DTR (pin 4) is needed as well.
+
+### SteppIR SDA 100 and SDA 2000
+
+> ⚠️ **Connect only pins 2, 3 and 5.** Other pins of this socket can carry voltage or are internal test pins. A fully wired cable can cause damage.
+
+Use the **Data Out** socket with an RS-232 adapter and a three-wire null modem cable:
+
+| Controller, Data Out | Adapter |
+|---|---|
+| Pin 2 | Pin 3 |
+| Pin 3 | Pin 2 |
+| Pin 5 (ground) | Pin 5 (ground) |
+
+- The app finds the baud rate by itself: 1200, 2400, 4800, 9600 or 19200.
+- On the SDA 2000 the radio type in the transceiver setup must not be set to OFF.
+- To accept a frequency, the controller must be in **AUTOTRACK** mode. The app switches it on when you set a frequency.
+- A radio connected to the Data In socket can also move the antenna in this mode. Use only one of the two.
+
+Switch the controller on afterwards. Only one device can use the RS-232 socket of the old Ultrabeam controller. If your radio was connected here, let the app follow the radio instead (see [chapter 6](#6-following-the-radio)).
 
 ## 3. Installing the app
 
@@ -80,8 +102,8 @@ Quit the app, then install the new version the same way. Your settings are kept.
 
 ## 4. First start
 
-1. Open the **Settings** tab and select the **COM port** of your adapter.
-2. Select your **Antenna**: 20 to 6 m or 40 to 6 m.
+1. Open the **Settings** tab and select your **Controller** and the **COM port**.
+2. Select your **Antenna**: 20 to 6 m, 40 to 6 m or 80 to 6 m.
 3. Go to the **Main** tab and press **Connect**. This can take up to 15 seconds.
 4. When the controller answers, the display shows its current frequency and **Ready**.
 
@@ -101,6 +123,7 @@ The app starts in the language of your computer: English, German, French, Spanis
 | **−100, −25, +25, +100** | Change the frequency in kHz |
 | **MHz field and OK** | Enter any frequency, for example `14.250` |
 | **Normal, 180°, Bidir** | Direction of the antenna |
+| **3/4 λ** | Only for SteppIR vertical antennas, instead of 180° and Bidir |
 | **Retract** | Retracts all elements, after a confirmation |
 | **Follow the radio** | The antenna follows your radio (see [chapter 6](#6-following-the-radio)) |
 
@@ -108,12 +131,13 @@ Changes made at the controller itself appear in the app after about a second.
 
 | Band | Frequency | Band | Frequency |
 |---|---|---|---|
-| 40 m | 7.100 MHz | 15 m | 21.225 MHz |
-| 30 m | 10.125 MHz | 12 m | 24.940 MHz |
-| 20 m | 14.200 MHz | 10 m | 28.500 MHz |
-| 17 m | 18.118 MHz | 6 m | 50.150 MHz |
+| 80 m | 3.650 MHz | 17 m | 18.118 MHz |
+| 60 m | 5.354 MHz | 15 m | 21.225 MHz |
+| 40 m | 7.100 MHz | 12 m | 24.940 MHz |
+| 30 m | 10.125 MHz | 10 m | 28.500 MHz |
+| 20 m | 14.200 MHz | 6 m | 50.150 MHz |
 
-40 m and 30 m are only shown if you selected the 40 to 6 m antenna.
+Only the bands of the selected antenna are shown.
 
 ### Messages in the display
 
@@ -167,9 +191,11 @@ After a band change, give the elements time to move before you transmit. This al
 
 | Setting | Meaning |
 |---|---|
-| **COM port** | Port of your adapter. It can only be changed while disconnected. |
+| **Controller** | Ultrabeam or SteppIR. The app recognizes the old Ultrabeam controller and the RCU-06 by itself. It can only be changed while disconnected. |
+| **Vertical antenna** | Only for SteppIR: tick this for a vertical antenna |
+| **COM port** | Port of your adapter or controller. It can only be changed while disconnected. |
 | **Connect automatically** | Connects at the start, and when the adapter or the controller is switched on later. After **Disconnect** the app stays disconnected until you press **Connect** or start it again. |
-| **Antenna** | 20 to 6 m, or 40 to 6 m. Select what your antenna can really do. |
+| **Antenna** | 20 to 6 m, 40 to 6 m or 80 to 6 m. Select what your antenna can really do. |
 | **Retune antenna** | How far the radio must move before the antenna follows: immediately, or from 25, 50 or 100 kHz. The default is 50 kHz. *Immediately* reacts from 1 kHz and makes the motors run much more often. |
 | **Radio (rigctl)** | Address of the Hamlib NET rigctl server, normally `127.0.0.1:4532` |
 | **Language** | Changes at once |
@@ -207,18 +233,23 @@ The page cannot be reached from other computers or phones.
 
 1. Is the controller switched on?
 2. Close every other program that uses the port, for example PstRotator or logging software.
-3. Is the cable in the RS-232 socket and not in the firmware upgrade port?
-4. Test the cable:
+3. Is the right **Controller** selected in the settings?
+4. Is the cable in the right socket? Old Ultrabeam controller: RS-232 socket, not the firmware upgrade port. SteppIR: Data Out.
+5. Test the cable (not for USB on the RCU-06):
    - Unplug it **at the controller** and connect **pin 2 to pin 3** at the free end.
    - Press **Connect**. After about 15 seconds the app gives up and enables **Test cable** in the data log.
    - Press **Test cable**.
    - If nothing comes back, the adapter, the cable or the selected port is the problem.
    - Remove the connection between the pins afterwards.
-5. If the cable is fine, check that adapter and cable carry DTR on pin 4.
+6. If the cable is fine: with Ultrabeam over RS-232, adapter and cable must carry DTR on pin 4. With SteppIR, pins 2 and 3 must be crossed.
+
+### The SteppIR controller does not accept a frequency
+
+Check that AUTOTRACK is on, that the antenna covers the frequency, and that no radio on the Data In socket sets another one.
 
 ### Only the frequency works
 
-If the controller does not answer, the app falls back to sending frequencies like a Kenwood/K3 radio. There is no feedback, and direction and retract are not available. For this mode the controller must be set to *Kenwood K3, 19200 baud, 8 data bits, no parity, 2 stop bits* under **MENU > Other > RTX comm set-up**. Press **Reconnect** to try the full protocol again.
+This applies to the old Ultrabeam controller. If the controller does not answer, the app falls back to sending frequencies like a Kenwood/K3 radio. There is no feedback, and direction and retract are not available. For this mode the controller must be set to *Kenwood K3, 19200 baud, 8 data bits, no parity, 2 stop bits* under **MENU > Other > RTX comm set-up**. Press **Reconnect** to try the full protocol again.
 
 ### The antenna does not follow
 
@@ -226,19 +257,20 @@ Read the status next to **Follow the radio** and compare it with the table in [c
 
 ### Reporting a problem
 
-Open an [issue on GitHub](https://github.com/AlpineRadioWaves/UltraBeam-RCU-01-Controller/issues) with your operating system, the firmware version of the controller, and the text from **Data log > Copy log**.
+Open an [issue on GitHub](https://github.com/AlpineRadioWaves/UltraBeam-RCU-01-Controller/issues) with your operating system, the controller, the firmware version of the controller, and the text from **Data log > Copy log**.
 
 ## 11. Technical data
 
 | | |
 |---|---|
-| Serial port | 19200 baud, 8 data bits, no parity, 2 stop bits, DTR and RTS on. Other variants are tried automatically. |
-| Tuning range | 13.9 to 54.0 MHz (20 to 6 m) or 6.9 to 54.0 MHz (40 to 6 m) |
+| Ultrabeam | 19200 baud, 8 data bits, no parity, 2 stop bits, DTR and RTS on. Other variants are tried automatically. |
+| SteppIR | 1200 to 19200 baud, 8 data bits, no parity, 1 stop bit, DTR and RTS off |
+| Tuning range | From 13.9 MHz (20 to 6 m), 6.9 MHz (40 to 6 m) or 3.4 MHz (80 to 6 m), up to 54.0 MHz. The RCU-06 also reports its own limits. |
 | Web page | `127.0.0.1:8573`, this computer only |
 | Settings file | `.ultrabeam.json` in your user folder |
 
-**Tested:** Mac with the old controller, firmware 1.32, a 6 to 20 m antenna and an FTDI adapter. The serial part was rewritten for version 1.4 to support all three systems; since then it has only been tested with a simulated controller. Other firmware versions, the RCU-06 and 40 m antennas have not been tested.
+**Tested:** Version 1.5 on a Mac with the old controller, firmware 1.32, a 6 to 20 m antenna and an FTDI adapter. Linux and Windows have only been tested with a simulated controller. **The RCU-06 and SteppIR controllers have only been tested with simulators, not with real hardware.** Other firmware versions and antennas for 40 m and below have not been tested either.
 
-This is a private amateur radio project. It is not connected to Ultrabeam or WiMo. License: [GPL-3.0](LICENSE). Use at your own risk.
+This is a private amateur radio project. It is not connected to Ultrabeam, SteppIR or WiMo. License: [GPL-3.0](LICENSE). Use at your own risk.
 
 73, OE4JHW

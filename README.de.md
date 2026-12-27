@@ -1,6 +1,12 @@
-# Ultrabeam-Steuerung für Mac, Linux und Windows
+# Ultrabeam- und SteppIR-Steuerung für Mac, Linux und Windows
 
-Steuert eine [Ultrabeam](https://www.ultrabeam.it)-Antenne mit dem **alten Controller** (dem Vorgänger des RCU-06) vom Computer aus, über RS-232.
+Steuert eine Ultrabeam- oder SteppIR-Antenne vom Computer aus.
+
+| Controller | Anschluss |
+|---|---|
+| Ultrabeam, alter Controller (vor dem RCU-06) | RS-232 |
+| Ultrabeam RCU-06 | USB oder DATA IN (RS-232) |
+| SteppIR SDA 100 und SDA 2000 | Data Out (RS-232) |
 
 [Ausführliches Handbuch auf Englisch](MANUAL.md) ([PDF](docs/Ultrabeam-Manual.pdf)) · [English README](README.md)
 
@@ -11,7 +17,7 @@ Steuert eine [Ultrabeam](https://www.ultrabeam.it)-Antenne mit dem **alten Contr
 - Band und Frequenz einstellen, Richtung (normal, 180°, bidirektional), Elemente einfahren
 - Rückmeldung vom Controller: Frequenz, Richtung, Elemente fahren
 - Dem Funkgerät folgen über einen Hamlib-NET-rigctl-Server, zum Beispiel [Nexus](https://github.com/kd9taw/nexus): sofort oder ab 25, 50 oder 100 kHz
-- Antennen von 20 bis 6 m oder 40 bis 6 m
+- Antennen von 20 bis 6 m, 40 bis 6 m oder 80 bis 6 m
 - Verbindet sich auf Wunsch automatisch, auch wenn Adapter oder Controller erst später eingeschaltet werden
 - Deutsch, Englisch, Französisch, Spanisch und Portugiesisch
 - Eigenes Fenster und dieselbe Seite im Browser auf demselben Computer: `http://127.0.0.1:8573/`
@@ -24,17 +30,18 @@ Steuert eine [Ultrabeam](https://www.ultrabeam.it)-Antenne mit dem **alten Contr
 
 ## Was getestet ist
 
-- **Mac**, alter Controller mit **Firmware 1.32**, Antenne für 6 bis 20 m und FTDI-Adapter von USB auf RS-232: Frequenz, Richtung, Einfahren und Rückmeldung funktionieren. Der serielle Teil wurde danach für alle drei Systeme neu geschrieben (Version 1.4); diese Fassung ist nur mit simuliertem Controller getestet.
+- **Mac**, alter Controller mit **Firmware 1.32**, Antenne für 6 bis 20 m und FTDI-Adapter von USB auf RS-232: Frequenz, Richtung, Einfahren und Rückmeldung funktionieren. Getestet mit Version 1.5.
 - **Linux und Windows:** nur mit simuliertem Controller getestet, noch nicht mit einem echten.
-- Andere Firmware-Versionen, der RCU-06 und Antennen für 40 m sind **nicht** getestet. Rückmeldungen gern als Issue.
+- **RCU-06 und SteppIR:** nach den veröffentlichten Protokollbeschreibungen gebaut und nur mit Simulatoren getestet, **noch nicht an echten Geräten**. Rückmeldungen sind als Issue sehr willkommen.
+- Andere Firmware-Versionen und Antennen für 40 m und tiefer sind nicht getestet.
 
 ## Das brauchst du
 
 - Einen Computer mit macOS, Linux oder Windows 10/11 (64 Bit)
-- Einen USB-RS-232-Adapter mit echten RS-232-Pegeln (nicht TTL), der **DTR** führt
-- Ein 9-poliges serielles Kabel mit allen Adern zur RS-232-Buchse des Controllers (Funkgerät/PC), nicht zum Firmware-Upgrade-Anschluss
-
-Es müssen keine Pins gebrückt werden. DTR an Pin 4 schaltet den Controller auf sein eigenes Protokoll.
+- Für RS-232: einen USB-RS-232-Adapter mit echten RS-232-Pegeln (nicht TTL). Für Ultrabeam muss er **DTR** führen.
+- **Alter Ultrabeam-Controller:** ein 9-poliges serielles Kabel mit allen Adern zur RS-232-Buchse (Funkgerät/PC), nicht zum Firmware-Upgrade-Anschluss. Es müssen keine Pins gebrückt werden. DTR an Pin 4 schaltet den Controller auf sein eigenes Protokoll.
+- **RCU-06:** Ein USB-Kabel genügt, kein Adapter nötig.
+- **SteppIR:** ein dreiadriges Nullmodem-Kabel zur Buchse „Data Out“. ⚠️ **Nur Pin 2, 3 und 5 verbinden**, 2 und 3 gekreuzt. Andere Pins können Spannung führen.
 
 ## Bauen und installieren
 
@@ -56,7 +63,7 @@ Es fragt nach dem System. Du kannst es auch direkt angeben:
 - **Linux:** Datei auf dem Linux-Computer entpacken und `sh install.sh` ausführen. Nötig ist Python ab 3.8. Das Skript sagt dir, falls dein Benutzer noch nicht auf serielle Anschlüsse zugreifen darf. Mit Chrome, Chromium, Edge oder Brave bekommt die App ein eigenes Fenster, sonst öffnet sie sich im Standardbrowser.
 - **Windows:** ZIP-Datei vollständig entpacken und `Ultrabeam.cmd` doppelklicken. Python ist enthalten, es muss nichts installiert werden. Beim ersten Start kann Windows warnen, weil die App nicht signiert ist.
 
-Danach unter **Einstellungen** den COM-Port wählen und auf dem Hauptschirm **Verbinden** drücken. Mit dem Anschluss **Demo** lässt sich die App ohne Controller ausprobieren.
+Danach unter **Einstellungen** den Controller und den COM-Port wählen und auf dem Hauptschirm **Verbinden** drücken. Mit dem Anschluss **Demo** lässt sich die App ohne Controller ausprobieren.
 
 Schließen des Fensters beendet die App. Hat sie sich stattdessen im Standardbrowser geöffnet, nimm **Einstellungen > Beenden**.
 
@@ -84,4 +91,4 @@ Die App liest nur Frequenz und Sendestatus und verstellt am Funkgerät nichts. V
 
 Das Windows-Paket enthält Python aus [python-build-standalone](https://github.com/astral-sh/python-build-standalone) unter eigener Lizenz (`python/LICENSE.txt`).
 
-Dies ist ein privates Amateurfunkprojekt ohne Verbindung zu Ultrabeam oder WiMo. Benutzung auf eigene Gefahr.
+Dies ist ein privates Amateurfunkprojekt ohne Verbindung zu Ultrabeam, SteppIR oder WiMo. Benutzung auf eigene Gefahr.

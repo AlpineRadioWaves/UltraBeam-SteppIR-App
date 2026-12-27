@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Copyright (C) 2026 OE4JHW
-"""Ultrabeam antenna control for macOS, Linux and Windows (old controller, RS-232).
+"""Ultrabeam and SteppIR antenna control for macOS, Linux and Windows.
 
-Two modes:
+Ultrabeam: old controller (RS-232) and RCU-06 (USB or DATA IN). SteppIR: SDA 100 and
+SDA 2000 (Data Out port), see "Transceiver interface operation" by SteppIR.
+
+Two modes for Ultrabeam:
   native  Ultrabeam protocol at 19200 baud: frequency, direction, retract and
           feedback. DTR (pin 4) switches the controller to this protocol.
           The old controller (firmware 1.32) sends a 10 byte status.
@@ -26,7 +29,7 @@ else:
     import fcntl, termios
 
 HTTP_PORT = 8573
-RANGES = {"20": (13900, 54000), "40": (6900, 54000)}      # kHz, 20-6 m und 40-6 m
+RANGES = {"20": (13900, 54000), "40": (6900, 54000), "80": (3400, 54000)}      # kHz
 CONF = os.path.expanduser("~/.ultrabeam.json")
 DEMO = "Demo"
 URL = "http://127.0.0.1:%d/" % HTTP_PORT
@@ -82,6 +85,35 @@ class Decoder:
         return res
 
 
+# ---------- SteppIR ----------
+# Status: "?A<CR>", Antwort und Befehl haben 11 Byte:
+# @ A 0 Fh Fm Fl ac dir cmd 0 <CR>, Frequenz in 10 Hz, hoechstes Byte zuerst
+SIR_DIR = (0x00, 0x40, 0x80, 0x20)           # normal, 180 Grad, bidirektional, 3/4 Lambda
+SIR_BAUD = (19200, 9600, 4800, 2400, 1200)
+
+
+def sir_set(khz, direction, cmd):
+    """cmd: 1 = einstellen, R = Fernsteuerung ein (nach S noetig), S = einfahren"""
+    return b"@A\0" + (khz * 100).to_bytes(3, "big") + bytes([0, SIR_DIR[direction]]) + cmd + b"0\r"
+
+
+def sir_frames(buf):
+    """Vollstaendige Statusantworten und unverarbeiteter Rest"""
+    res = []
+    while True:
+        i = buf.find(b"@A\0")
+        if i < 0:
+            return res, buf[-2:]
+        buf = buf[i:]
+        if len(buf) < 11:
+            return res, buf
+        if buf[10] == 0x0D:
+            res.append(buf[:11])
+            buf = buf[11:]
+        else:
+            buf = buf[1:]
+
+
 # ---------- Kenwood/K3 ----------
 def cat_fa(khz):
     return b"FA%011d;" % (khz * 1000)
@@ -115,15 +147,15 @@ class PosixPort:
         except OSError:
             pass
 
-    def setup(self, stop2, dtr, rts):
-        """19200 8N1 oder 8N2. False, wenn DTR/RTS nicht gehen."""
+    def setup(self, stop2, dtr, rts, baud=19200):
+        """8N1 oder 8N2. False, wenn DTR/RTS nicht gehen."""
         try:
             a = termios.tcgetattr(self.fd)
             a[0] = a[1] = a[3] = 0
             a[2] = termios.CS8 | termios.CREAD | termios.CLOCAL
             if stop2:
                 a[2] |= termios.CSTOPB
-            a[4] = a[5] = termios.B19200
+            a[4] = a[5] = getattr(termios, "B%d" % baud)
             a[6][termios.VMIN], a[6][termios.VTIME] = 0, 0
             termios.tcsetattr(self.fd, termios.TCSANOW, a)
         except termios.error as e:
@@ -198,11 +230,11 @@ if WINDOWS:
             if not getattr(k32, name)(self.h, *args):
                 raise ctypes.WinError(ctypes.get_last_error())
 
-        def setup(self, stop2, dtr, rts):
+        def setup(self, stop2, dtr, rts, baud=19200):
             d = DCB()
             d.DCBlength = ctypes.sizeof(d)
             self.call("GetCommState", ctypes.byref(d))
-            d.BaudRate, d.ByteSize, d.Parity, d.StopBits = 19200, 8, 0, 2 if stop2 else 0
+            d.BaudRate, d.ByteSize, d.Parity, d.StopBits = baud, 8, 0, 2 if stop2 else 0
             d.flags = 1 | (0x10 if dtr else 0) | (0x1000 if rts else 0)    # fBinary, DTR, RTS
             self.call("SetCommState", ctypes.byref(d))
             return bool(k32.EscapeCommFunction(self.h, 5 if dtr else 6)
@@ -263,6 +295,7 @@ class Link:
         self.busy = threading.Lock()
         self.connecting = False
         self.wanted = True                   # False nach "Trennen"
+        self.kind = "ub"                     # ub = Ultrabeam, sir = SteppIR
 
     def note(self, kind, text):
         self.logn += 1
@@ -272,8 +305,8 @@ class Link:
         txt = "".join(chr(b) if 32 <= b < 127 else "." for b in data)
         self.note(kind, data.hex(" ").upper() + "   |" + txt + "|")
 
-    def configure(self, stop2, dtr, rts=False):
-        if not self.dev.setup(stop2, dtr, rts):
+    def configure(self, stop2, dtr, rts=False, baud=19200):
+        if not self.dev.setup(stop2, dtr, rts, baud):
             self.note("info", "@nolines")
 
     def note_lines(self):
@@ -301,10 +334,13 @@ class Link:
         with self.lock:
             if port not in ports():
                 raise ValueError("@portmissing|" + port)
-            self.port = port
-            self.dev = Demo() if port == DEMO else WinPort(port) if WINDOWS else PosixPort(port)
+            self.port, self.kind = port, settings()["ctl"]
+            self.dev = Demo(self.kind) if port == DEMO else WinPort(port) if WINDOWS else PosixPort(port)
             try:
-                self.configure(True, True, True)
+                if self.kind == "sir":
+                    self.configure(False, False)
+                else:
+                    self.configure(True, True, True)
             except Exception:
                 self.dev.close()
                 self.dev = None
@@ -342,7 +378,7 @@ class Link:
                 self.note_bytes("TX", data)
 
     def reader(self, gen):
-        dec, cat = Decoder(), b""
+        dec, cat, sir = Decoder(), b"", b""
         while True:
             with self.lock:
                 if gen != self.gen:
@@ -365,13 +401,19 @@ class Link:
                         self.note("info", self.error)
                 return
             self.raw = (self.raw + data)[-200:]
-            packets = dec.feed(data)
+            if self.kind == "sir":
+                frames, sir = sir_frames(sir + data)
+                packets = [("sir", 0, f) for f in frames]
+            else:
+                packets = dec.feed(data)
             if packets:
                 with self.event:
                     self.replies.extend(packets)
                     self.event.notify_all()
             if self.mode != "native":
                 self.note_bytes("RX", data)
+                if self.kind == "sir":
+                    continue
                 cat = (cat + data)[-200:]
                 while b";" in cat:
                     cmd, cat = cat.split(b";", 1)
@@ -386,37 +428,67 @@ class Link:
                         except (OSError, ValueError):
                             pass
 
-    def request(self, com, dat=b"", timeout=1.0, tries=2, quiet=False):
+    def request(self, com, dat=b"", timeouts=(1, 1), quiet=False):
         """Paket senden, auf die Antwort mit gleicher Nummer warten."""
         with self.xact:
             self.seq = (self.seq + 1) & 0x7F
-            seq = self.seq
-            for _ in range(tries):
-                with self.event:
-                    self.replies.clear()
-                self.write(pack(seq, com, dat), quiet)
-                end = time.time() + timeout
-                with self.event:
-                    while True:
-                        for s, c, d in self.replies:
-                            if s == seq:
-                                if not quiet:
-                                    self.note("RX", "@reply|%d|%s" % (c, d.hex(" ").upper() or "-"))
-                                return c, d
-                        left = end - time.time()
-                        if left <= 0:
-                            break
-                        self.event.wait(left)
+            return self.ask(self.seq, pack(self.seq, com, dat), timeouts, quiet)
+
+    def ask(self, tag, data, timeouts, quiet):
+        for timeout in timeouts:
+            with self.event:
+                self.replies.clear()
+            self.write(data, quiet)
+            end = time.time() + timeout
+            with self.event:
+                while True:
+                    for s, c, d in self.replies:
+                        if s == tag:
+                            if not quiet:
+                                self.note("RX", "@reply|%d|%s" % (c, d.hex(" ").upper() or "-"))
+                            return c, d
+                    left = end - time.time()
+                    if left <= 0:
+                        break
+                    self.event.wait(left)
         return None
 
-    def read_status(self, quiet=True, tries=1):
-        r = self.request(1, quiet=quiet, tries=tries)
+    def slow(self):
+        """Der RCU-06 braucht beim Speichern selten bis zu 30 s."""
+        return (1, 1) if self.status["old"] else (1.5, 1.5, 6)
+
+    def sir_send(self, khz, direction, cmd):
+        with self.xact:
+            self.write(sir_set(khz, direction, cmd))
+            time.sleep(0.15)                 # mindestens 0,1 s zwischen zwei Befehlen
+
+    def sir_status(self, quiet):
+        with self.xact:
+            r = self.ask("sir", b"?A\r", (1,), quiet)
+            time.sleep(0.1)
+        if not r:
+            return False
+        d, old = r[1], self.status
+        khz = round(int.from_bytes(d[3:6], "big") / 100)
+        direction = {0x40: 1, 0x80: 2, 0x20: 3}.get(d[7] & 0xE0, 0)
+        if d[6] == 0xFF and old:             # Befehl in Arbeit, Werte noch nicht gueltig
+            khz, direction = old["khz"], old["dir"]
+        self.status = {"name": "SteppIR", "fw": d[8:10].decode("ascii", "replace"), "khz": khz,
+                       "dir": direction, "moving": bool(d[6] & 0xFC or d[7] & 0x08),
+                       "track": bool(d[7] & 0x04), "min": 0, "max": 0, "old": True}
+        return True
+
+    def read_status(self, quiet=True):
+        if self.kind == "sir":
+            return self.sir_status(quiet)
+        r = self.request(1, quiet=quiet, timeouts=(1,))
         if not r or r[0] != 0 or len(r[1]) < 7:
             return False
         d = r[1] + bytes(12 - min(12, len(r[1])))     # der alte Controller meldet evtl. weniger
-        self.status = {"fw": "%d.%02d" % (d[1], d[0]), "khz": d[3] | d[4] << 8,
+        old = len(r[1]) < 12
+        self.status = {"name": "Ultrabeam" if old else "RCU-06", "fw": "%d.%02d" % (d[1], d[0]), "khz": d[3] | d[4] << 8,
                        "dir": d[6] & 15, "moving": d[9] != 0, "min": d[10], "max": d[11],
-                       "old": len(r[1]) < 12}
+                       "old": old}
         return True
 
     def poller(self, gen):
@@ -434,7 +506,7 @@ class Link:
                 self.progress = None
                 # Kommando 10 ist nur fuer den RCU-06 beschrieben
                 if ok and self.status["moving"] and not self.status["old"]:
-                    r = self.request(10, quiet=True, tries=1)
+                    r = self.request(10, quiet=True, timeouts=(1,))
                     if r and r[0] == 0 and len(r[1]) >= 4:
                         self.progress = min(100, round((r[1][2] | r[1][3] << 8) * 100 / 60))
             except (OSError, ValueError):
@@ -446,6 +518,8 @@ class Link:
             raise ValueError("@notconn")
         if self.verified:
             return True
+        if self.kind == "sir":
+            return self.sir_probe(quick)
         best = load().get("variant")
         order = sorted(VARIANTS, key=lambda x: x[0] != best)
         for i, v in enumerate(order[:1] if quick else order):
@@ -469,6 +543,26 @@ class Link:
             self.configure(True, False)
         if not quick:
             self.note("info", "@nofound")
+        return False
+
+    def sir_probe(self, quick):
+        """Baudrate suchen. DTR und RTS bleiben aus, SteppIR braucht nur Pin 2, 3 und 5."""
+        best = load().get("sirbaud")
+        order = sorted(SIR_BAUD, key=lambda x: x != best)
+        for baud in order[:1] if quick else order:
+            if not quick:
+                self.note("info", "@sirprobe|%d" % baud)
+            with self.lock:
+                self.configure(False, False, False, baud)
+            time.sleep(0.2)
+            for _ in range(1 if quick else 2):
+                if self.read_status(quiet=quick):
+                    self.verified, self.mode, self.lost = True, "native", 0
+                    save(sirbaud=baud)
+                    self.note("info", "@found|" + self.status["fw"])
+                    return True
+        if not quick:
+            self.note("info", "@sirnone")
         return False
 
     def connect(self, port):
@@ -518,11 +612,18 @@ class Link:
             if direction is None:
                 direction = self.status["dir"]
             direction = int(direction)
-            if direction not in (0, 1, 2):
-                raise ValueError("@badset")
-            r = self.request(3, struct.pack("<HB", khz, direction))
-            self.check(r)
-            self.read_status()
+            if direction not in directions():
+                if "dir" in self.status and direction == self.status["dir"]:
+                    direction = 0            # am Controller anders gewaehlt
+                else:
+                    raise ValueError("@badset")
+            if self.kind == "sir":
+                self.sir_freq(khz, direction)
+            else:
+                self.check(self.request(3, struct.pack("<HB", khz, direction), self.slow()))
+                self.read_status()
+        elif self.kind == "sir":
+            raise ValueError("@noanswer")
         else:
             if direction is not None:
                 raise ValueError("@needreply")
@@ -530,10 +631,26 @@ class Link:
             self.tset = time.time()
         self.target = khz
 
+    def sir_freq(self, khz, direction):
+        if not self.status["track"]:
+            self.sir_send(0, direction, b"R")
+        self.sir_send(khz, direction, b"1")
+        seen = False
+        for _ in range(8):                   # Status folgt bis zu 1 s spaeter
+            time.sleep(0.25)
+            if self.read_status():
+                seen = True
+                if abs(self.status["khz"] - khz) <= 5 and self.status["dir"] == direction:
+                    return
+        raise ValueError("@sirrefused" if seen else "@noanswer")
+
     def retract(self):
         if self.mode != "native" or not self.verified:
             raise ValueError("@needreply")
-        self.check(self.request(2))
+        if self.kind == "sir":
+            self.sir_send(0, self.status["dir"], b"S")
+        else:
+            self.check(self.request(2, timeouts=self.slow()))
         self.target = None
         self.read_status()
 
@@ -557,11 +674,12 @@ class Link:
 class Demo:
     mute = False                             # fuer Tests: Controller ausgeschaltet
 
-    def __init__(self):
+    def __init__(self, kind="ub"):
+        self.kind, self.buf, self.track = kind, b"", True
         self.khz, self.dir, self.t0 = 14200, 0, 0
         self.dec, self.out = Decoder(), b""
 
-    def setup(self, stop2, dtr, rts):
+    def setup(self, stop2, dtr, rts, baud=19200):
         return True
 
     def lines(self):
@@ -579,7 +697,28 @@ class Demo:
     def close(self):
         pass
 
+    def steppir(self, data):
+        self.buf = (self.buf + data)[-50:]
+        if self.buf.endswith(b"?A\r"):
+            self.buf = b""
+            ac = 0x3D if time.time() - self.t0 < 4 else 1
+            self.out += (b"@A\0" + (self.khz * 100).to_bytes(3, "big")
+                         + bytes([ac, SIR_DIR[self.dir] | (4 if self.track else 0)]) + b"05\r")
+        for f in sir_frames(self.buf)[0]:
+            self.buf, cmd, self.t0 = b"", f[8:9], time.time()
+            if cmd == b"S":
+                self.khz, self.track = 0, False
+            elif cmd == b"R":
+                self.track = True
+            elif cmd == b"1" and self.track:
+                self.khz = int.from_bytes(f[3:6], "big") // 100
+                self.dir = SIR_DIR.index(f[7])
+
     def write(self, data):
+        if self.kind == "sir":
+            if not self.mute:
+                self.steppir(data)
+            return len(data)
         for seq, com, d in [] if self.mute else self.dec.feed(data):
             t = time.time() - self.t0
             res, out = 0, b""
@@ -663,12 +802,23 @@ def settings():
     return {"ant": c.get("ant") if c.get("ant") in RANGES else "20",
             "addr": c.get("addr") or "127.0.0.1:4532",
             "lang": c.get("lang") if c.get("lang") in LANGS else "",
+            "ctl": "sir" if c.get("ctl") == "sir" else "ub", "vert": c.get("vert") is True,
             "port": c.get("port") or "", "auto": c.get("auto") is True,
             "step": c.get("step") if c.get("step") in STEPS else 50}
 
 
 def limits():
-    return RANGES[settings()["ant"]]
+    lo, hi = RANGES[settings()["ant"]]
+    st = link.status
+    if st and 0 < st["min"] < st["max"]:     # der RCU-06 nennt seine Grenzen in MHz
+        lo, hi = max(lo, st["min"] * 1000), min(hi, st["max"] * 1000 + 999)
+    return lo, hi
+
+
+def directions():
+    """0 normal, 1 180 Grad, 2 bidirektional, 3 = 3/4 Lambda (nur SteppIR-Vertikalantennen)"""
+    c = settings()
+    return (0, 3) if c["ctl"] == "sir" and c["vert"] else (0, 1, 2)
 
 
 # ---------- Dem Funkgeraet folgen (Hamlib NET rigctl) ----------
@@ -839,19 +989,21 @@ nav button:focus-visible{outline-offset:-3px}
 <div class="f"><div id="f">--.---</div><div id="s"></div></div>
 <div class="row" id="bands" role="group" data-a="band"></div>
 <form class="row" id="go"><button type="button" data-d="-100">−100</button><button type="button" data-d="-25">−25</button><input id="in" style="flex:1.5" inputmode="decimal" placeholder="MHz" data-a="freq"><button id="ok">OK</button><button type="button" data-d="25">+25</button><button type="button" data-d="100">+100</button></form>
-<div class="row"><button data-r="0" data-t="normal"></button><button data-r="1">180°</button><button data-r="2" data-t="bidir"></button><button id="ret" data-t="retract"></button></div>
-<div id="hint" class="row" hidden><p data-t="hint"></p><button id="probe" class="fix" data-t="reconnect"></button></div>
+<div class="row"><button data-r="0" data-t="normal"></button><button data-r="1">180°</button><button data-r="2" data-t="bidir"></button><button data-r="3">3/4 λ</button><button id="ret" data-t="retract"></button></div>
+<div id="hint" class="row" hidden><p id="hintt"></p><button id="probe" class="fix" data-t="reconnect"></button></div>
 <div class="row"><label class="k fix"><input type="checkbox" id="fol"><span data-t="follow"></span></label><span id="rs"></span></div>
 </section>
 <section id="p1" role="tabpanel" aria-labelledby="t1"><div class="g">
+<label for="ctl" data-t="ctl"></label><select id="ctl"><option value="ub">Ultrabeam (RCU-06, RCU-01)</option><option value="sir">SteppIR (SDA 100, SDA 2000)</option></select>
+<p id="sirw" style="grid-column:1/3;color:var(--o)" data-t="sirwarn" hidden></p>
+<label for="vert" data-t="vert"></label><input type="checkbox" id="vert">
 <label for="port" data-t="port"></label><select id="port"></select>
 <label for="auto" data-t="auto"></label><input type="checkbox" id="auto">
-<label for="ant" data-t="ant"></label><select id="ant"><option value="20"></option><option value="40"></option></select>
+<label for="ant" data-t="ant"></label><select id="ant"><option value="20"></option><option value="40"></option><option value="80"></option></select>
 <label for="step" data-t="pull"></label><select id="step"><option value="0"></option><option value="25"></option><option value="50"></option><option value="100"></option></select>
 <label for="addr" data-t="rig"></label><input id="addr" spellcheck="false" autocomplete="off">
 <label for="lang" data-t="lang"></label><select id="lang"><option value="de">Deutsch</option><option value="en">English</option><option value="fr">Français</option><option value="es">Español</option><option value="pt">Português</option></select>
-<span class="l" data-t="web"></span><a id="web" href="http://127.0.0.1:8573/" target="_blank" rel="noopener">http://127.0.0.1:8573/</a>
-<span id="ql"></span><button id="quit" data-t="quit" style="justify-self:start;padding:0 24px" hidden></button></div></section>
+<span class="l" data-t="web"></span><div class="row"><a id="web" href="http://127.0.0.1:8573/" target="_blank" rel="noopener">http://127.0.0.1:8573/</a><button id="quit" data-t="quit" class="fix" style="padding:0 24px" hidden></button></div></div></section>
 <section id="p2" role="tabpanel" aria-labelledby="t2"><pre id="log" tabindex="0"></pre><div class="row"><button id="copy" data-t="copy"></button><button id="cable" data-t="cable"></button></div></section>
 </div>
 <p id="err" role="alert"></p>
@@ -882,6 +1034,14 @@ retractask:["Alle Elemente einfahren? Das Folgen wird dabei ausgeschaltet.","Ret
 hint:["Der Controller antwortet nicht. Nur die Frequenz geht, über Kenwood/K3.","The controller is not responding. Only frequency works, via Kenwood/K3.","Le contrôleur ne répond pas. Seule la fréquence fonctionne, via Kenwood/K3.","El controlador no responde. Solo funciona la frecuencia, por Kenwood/K3.","O controlador não responde. Só a frequência funciona, por Kenwood/K3."],
 reconnect:["Erneut verbinden","Reconnect","Reconnecter","Reconectar","Reconectar"],
 follow:["Dem Funkgerät folgen","Follow the radio","Suivre la radio","Seguir a la radio","Seguir o rádio"],
+ctl:["Controller","Controller","Contrôleur","Controlador","Controlador"],
+sirwarn:["SteppIR: nur Pin 2, 3 und 5 der Buchse „Data Out“ verbinden. Andere Pins führen Spannung.","SteppIR: connect only pins 2, 3 and 5 of the Data Out socket. Other pins carry voltage.","SteppIR : reliez seulement les broches 2, 3 et 5 de la prise Data Out. D'autres broches sont sous tension.","SteppIR: conecte solo los pines 2, 3 y 5 del conector Data Out. Otros pines llevan tensión.","SteppIR: ligue só os pinos 2, 3 e 5 da tomada Data Out. Outros pinos têm tensão."],
+sirhint:["Keine Antwort. Prüfe Kabel (2 und 3 gekreuzt) und Buchse „Data Out“.","No reply. Check the cable (2 and 3 crossed) and the Data Out socket.","Pas de réponse. Vérifiez le câble (2 et 3 croisés) et la prise Data Out.","Sin respuesta. Revise el cable (2 y 3 cruzados) y el conector Data Out.","Sem resposta. Verifique o cabo (2 e 3 cruzados) e a tomada Data Out."],
+sirprobe:["SteppIR-Test, {0} Baud","SteppIR test, {0} baud","Test SteppIR, {0} bauds","Prueba SteppIR, {0} baudios","Teste SteppIR, {0} baud"],
+sirnone:["Keine Antwort vom SteppIR-Controller","No reply from the SteppIR controller","Pas de réponse du contrôleur SteppIR","Sin respuesta del controlador SteppIR","Sem resposta do controlador SteppIR"],
+sirrefused:["Der Controller hat das nicht übernommen. Ist AUTOTRACK eingeschaltet?","The controller did not accept this. Is AUTOTRACK switched on?","Le contrôleur n'a pas accepté. AUTOTRACK est-il activé ?","El controlador no lo aceptó. ¿Está activado AUTOTRACK?","O controlador não aceitou. O AUTOTRACK está ligado?"],
+ctlbusy:["Bitte zuerst trennen","Please disconnect first","Déconnectez d'abord","Desconecte primero","Desligue primeiro"],
+vert:["Vertikalantenne","Vertical antenna","Antenne verticale","Antena vertical","Antena vertical"],
 port:["COM-Port","COM port","Port COM","Puerto COM","Porta COM"],
 choose:["Bitte wählen","Please select","À choisir","Elegir","Escolher"],
 unplugged:["{0} (nicht angesteckt)","{0} (not plugged in)","{0} (non branché)","{0} (no conectado)","{0} (não ligado)"],
@@ -947,7 +1107,7 @@ let L=1;
 const t=(k,...p)=>T[k][L].replace(/\{(\d)\}/g,(_,i)=>p[i]??"");
 const tr=m=>{if(m[0]!="@")return m;const i=m.indexOf("|"),k=m.slice(1,i<0?undefined:i),r=i<0?"":m.slice(i+1);if(!T[k])return m;
  if(["error","lost","autofail","followfail"].includes(k))return t(k,tr(r));const p=r.split("|");return t(k,...(k=="range"&&L!=1?p.map(x=>x.replace(".",",")):p))};
-const $=i=>document.getElementById(i),B=[[40,7100,7000,7200],[30,10125,10100,10150],[20,14200,14000,14350],[17,18118,18068,18168],[15,21225,21000,21450],[12,24940,24890,24990],[10,28500,28000,29700],[6,50150,50000,52000]];
+const $=i=>document.getElementById(i),B=[[80,3650,3500,3800],[60,5354,5351,5367],[40,7100,7000,7200],[30,10125,10100,10150],[20,14200,14000,14350],[17,18118,18068,18168],[15,21225,21000,21450],[12,24940,24890,24990],[10,28500,28000,29700],[6,50150,50000,52000]];
 let st={},n=0,sig="",busy=false,downs=0,se="";
 for(const b of B){const e=document.createElement("button");e.textContent=b[0]+" m";e.onclick=()=>act("freq",{khz:b[1]});$("bands").append(e)}
 let em="";function err(m){em=m||"";$("err").textContent=em&&tr(em)}
@@ -972,7 +1132,7 @@ $("con").onclick=()=>st.connected?act("close"):act("open");
 $("ret").onclick=()=>{if(confirm(t("retractask")))act("retract")};
 $("probe").onclick=()=>act("probe");
 $("fol").onchange=()=>act("follow",{on:$("fol").checked});
-const C=["port","ant","step","addr"];$("lang").onchange=()=>{const c=$("lang").value;if(st.conf)st.conf.lang=c;setLang(c);save()};for(const i of[...C,"auto"])$(i).onchange=save;function save(){const x=st.conf||{};return act("conf",{port:$("port").value||x.port||"",auto:$("auto").checked,ant:$("ant").value,step:+$("step").value,addr:$("addr").value,lang:$("lang").value})}
+const C=["port","ant","step","addr","ctl"];$("lang").onchange=()=>{const c=$("lang").value;if(st.conf)st.conf.lang=c;setLang(c);save()};for(const i of[...C,"auto","vert"])$(i).onchange=save;function save(){const x=st.conf||{};return act("conf",{port:$("port").value||x.port||"",auto:$("auto").checked,ant:$("ant").value,step:+$("step").value,addr:$("addr").value,lang:$("lang").value,ctl:$("ctl").value,vert:$("vert").checked})}
 $("web").onclick=e=>{if(window.webkit&&webkit.messageHandlers&&webkit.messageHandlers.size){e.preventDefault();act("browser")}};   // Mac-App: im Standardbrowser oeffnen
 $("quit").onclick=()=>act("quit");
 $("cable").onclick=async()=>{if(!confirm(t("cableask")))return;const j=await act("cable");if(j&&!j.error)err(j.ok?"@cableok":"@cablebad")};
@@ -983,16 +1143,16 @@ function draw(){const c=st.connected,nat=c&&st.mode=="native",k=c?cur():null,g=s
  if(c&&!nat)s=t(k?"sentonly":"connonly");
  if(nat)s=st.lost?t("noanswer"):mv?(g.ptt?t("txwarn"):t("moving")+(st.progress!=null?" · "+st.progress+" %":"")):t(k?"ready":"retracted");
  $("s").textContent=s;$("s").className=mv&&g.ptt?"w":"";
- const a=st.conf||{ant:"20",port:""},w=st.connecting||busy&&!c;
+ const a=st.conf||{ant:"20",port:""},sir=a.ctl=="sir",vert=sir&&a.vert,w=st.connecting||busy&&!c;
  $("con").textContent=t(w?"connecting":c?"disconnect":"connect");$("con").disabled=busy||w;$("port").disabled=c||busy||w;
- $("name").textContent=a.port?short(a.port):t("noport");
- [...$("bands").children].forEach((e,i)=>{e.hidden=a.ant=="20"&&i<2;e.disabled=!c||busy;e.className=k>=B[i][2]&&k<=B[i][3]?"on":""});
- document.querySelectorAll("[data-d]").forEach(e=>e.disabled=!k||busy);$("ok").disabled=!c||busy;
- document.querySelectorAll("[data-r]").forEach(e=>{e.disabled=!nat||!k||busy;e.className=nat&&st.status.dir==e.dataset.r?"on":""});
- $("quit").hidden=$("ql").hidden=!st.quit;$("ret").disabled=!nat||busy;$("hint").hidden=!c||nat||busy||w;$("cable").disabled=!c||nat||busy;
+ $("name").textContent=a.port?short(a.port)+(nat?" · "+st.status.name+(sir?"":" "+st.status.fw):""):t("noport");$("name").title=$("name").textContent;$("hintt").textContent=t(sir?"sirhint":"hint");$("sirw").hidden=$("vert").hidden=document.querySelector("label[for=vert]").hidden=!sir;$("ctl").disabled=c||busy||w;
+ [...$("bands").children].forEach((e,i)=>{e.hidden=B[i][0]>+a.ant;e.disabled=!c||busy||sir&&!nat;e.className=k>=B[i][2]&&k<=B[i][3]?"on":""});
+ document.querySelectorAll("[data-d]").forEach(e=>e.disabled=!k||busy);$("ok").disabled=!c||busy||sir&&!nat;
+ document.querySelectorAll("[data-r]").forEach(e=>{e.hidden=!(vert?"03":"012").includes(e.dataset.r);e.disabled=!nat||!k||busy;e.className=nat&&st.status.dir==e.dataset.r?"on":""});
+ $("quit").hidden=!st.quit;$("ret").disabled=!nat||busy;$("hint").hidden=!c||nat||busy||w;$("cable").disabled=!c||nat||busy;
  if(!busy)$("fol").checked=!!g.follow;
  $("rs").textContent=g.follow?(g.khz?mhz(g.khz)+" · ":"")+tr(g.text):"";$("rs").className=g.wait?"o":"";$("rs").title=$("rs").textContent;
- if(st.conf&&!busy){for(const i of C)if(document.activeElement!==$(i))$(i).value=st.conf[i];$("auto").checked=st.conf.auto;if(document.activeElement!==$("lang"))$("lang").value=LN[L]}}
+ if(st.conf&&!busy){for(const i of C)if(document.activeElement!==$(i))$(i).value=st.conf[i];$("auto").checked=st.conf.auto;$("vert").checked=st.conf.vert;if(document.activeElement!==$("lang"))$("lang").value=LN[L]}}
 async function tick(){try{st=await(await fetch("/api/state?since="+n)).json();if(downs>1)err("");downs=0;
  if(!busy)setLang(st.conf.lang||sys());const v=st.conf.port,P=st.ports.includes(v)?st.ports:[v,...st.ports],g=P.join();
  if(g!=sig){sig=g;$("port").replaceChildren(...P.map(p=>{const x=short(p);return new Option(!p?t("choose"):st.ports.includes(p)?x:t("unplugged",x),p)}));$("port").value=v}
@@ -1087,7 +1247,12 @@ class Web(BaseHTTPRequestHandler):
                 host, _, port = d["addr"].strip().rpartition(":")
                 if not host or not port.isdigit() or not 0 < int(port) < 65536:
                     raise ValueError("@badaddr")
-                save(ant=d["ant"], step=d["step"], addr=host + ":" + port,
+                ctl = d.get("ctl", settings()["ctl"])
+                if ctl not in ("ub", "sir"):
+                    raise ValueError("@badset")
+                if ctl != settings()["ctl"] and link.dev is not None:
+                    raise ValueError("@ctlbusy")
+                save(ctl=ctl, vert=d.get("vert", False) is True, ant=d["ant"], step=d["step"], addr=host + ":" + port,
                      port=str(d["port"]), auto=d["auto"] is True,
                      lang=d.get("lang") if d.get("lang") in LANGS else "")
             elif a == "/api/browser":

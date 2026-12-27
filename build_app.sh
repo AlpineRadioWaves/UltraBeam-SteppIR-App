@@ -10,7 +10,7 @@ set -eu
 HERE="$(cd "$(dirname "$0")" && pwd)"
 PY="$HERE/ultrabeam.py"
 [ -f "$PY" ] || { echo "ultrabeam.py must be in the same folder: $HERE"; exit 1; }
-grep -q 'class WinPort' "$PY" || { echo "This ultrabeam.py is too old. Please download the current one."; exit 1; }
+grep -q 'def sir_set' "$PY" || { echo "This ultrabeam.py is too old. Please download the current one."; exit 1; }
 command -v python3 >/dev/null || { echo "python3 is missing. Please install it first."; exit 1; }
 TMP="$(mktemp -d)"; trap 'rm -rf "$TMP"' EXIT
 
@@ -130,8 +130,8 @@ cat > "$NEW/Contents/Info.plist" <<'P'
 <key>CFBundleExecutable</key><string>Ultrabeam</string>
 <key>CFBundleIdentifier</key><string>at.oe4jhw.ultrabeam</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>1.4</string>
-<key>CFBundleVersion</key><string>5</string>
+<key>CFBundleShortVersionString</key><string>1.5</string>
+<key>CFBundleVersion</key><string>6</string>
 <key>CFBundleDevelopmentRegion</key><string>en</string>
 <key>CFBundleLocalizations</key><array><string>de</string><string>en</string><string>fr</string><string>es</string><string>pt</string></array>
 <key>NSHighResolutionCapable</key><true/>
