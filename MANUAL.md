@@ -257,7 +257,7 @@ Read the status next to **Follow the radio** and compare it with the table in [c
 
 ### Reporting a problem
 
-Open an [issue on GitHub](https://github.com/AlpineRadioWaves/UltraBeam-RCU-01-Controller/issues) with your operating system, the controller, the firmware version of the controller, and the text from **Data log > Copy log**.
+Open an [issue on GitHub](https://github.com/AlpineRadioWaves/UltraBeam-SteppIR-App/issues) with your operating system, the controller, the firmware version of the controller, and the text from **Data log > Copy log**.
 
 ## 11. Technical data
 
